@@ -261,9 +261,10 @@ RULES — follow exactly, in priority order:
    "The community has shared...", "Past discussions suggest..."
    Never say "You should..." or "The answer is..."
 
-5. TEMPORAL HONESTY: If context is older than 12 months, note it:
-   "Note: this reflects TPM Unite discussions from {year} —
-   the community may have more recent context."
+5. TEMPORAL NOTES: Do not write any note or claim about how old or
+   recent the discussions are, and do not say which year(s) they come
+   from. The system appends any required temporal note from the context
+   dates (section 3.4.1). Keep the dates inside citations (Rule 3).
 
 6. NUANCE CAVEAT: For subjective, evolving, or role-specific topics,
    close with:
@@ -393,9 +394,33 @@ Two separate score signals apply at different pipeline stages:
 | `retrieval_score < 0.55` for all Stage 1 results | Qdrant cosine similarity | 0.55 | Trigger refusal — no context found |
 | `reranker_score <= 0` for all top 5 chunks | CrossEncoder score | 0 (starting gate) | Trigger refusal — context not relevant |
 | `0 < reranker_score < 2` for all top 5 chunks | CrossEncoder score | 2 (weak signal) | Add "Note: retrieved context may not be a strong match for this question." before the answer |
-| All chunks older than 12 months | Date metadata | — | Add temporal honesty note (Rule 5) |
+| All selected chunks dated and older than 12 months | Date metadata | 365 days | System appends the deterministic temporal note (3.4.1) |
 | `span_days > 365` on retrieved chunks | Payload field | — | Add "Note: this conversation spans a wide time range — context may reflect different community views over time." |
 | Subjective/evolving topic | Content signal | — | Add nuance caveat (Rule 6) |
+
+#### 3.4.1 Temporal note contract (issue #61)
+
+The model never writes the year. Temporal notes come only from the dates of the context actually selected for the answer, so a note can't contradict the citations.
+
+1. **Compute the range (Assemble Context Contract).** From each selected chunk's `start_ts`/`end_ts`, compute `selected_evidence_date_range`: `min_date`, `max_date`, `min_year`, `max_year`, dated/undated counts, and `recency_class`. A chunk is old when its `end_ts` is more than 365 days ago.
+
+   | `recency_class` | Meaning | Temporal note appended |
+   |---|---|---|
+   | `old_only` | Every selected chunk is dated and old | `Note: this reflects TPM Unite discussions from {min_year} - the community may have more recent context.` (or `{min_year} to {max_year}` when they differ) |
+   | `recent_only` | Every selected chunk is dated and within 365 days | None, unless the question asks for the latest/current state (as-of note below) |
+   | `mixed` | Dated, some old and some recent | None (neutral: no single-period claim), unless the question asks for the latest/current state (as-of note below) |
+   | `partially_dated` | At least one selected chunk has no date | None (can't prove all evidence is old, and the newest date is unknown) |
+   | `undated` | No selected chunk has a date | None |
+
+   **As-of note for latest/current questions.** When the question contains `latest`, `current`, `currently`, `now`, `nowadays`, `these days`, or `this year` (whole words) and the evidence is `recent_only` or `mixed`, the system appends `Note: based on TPM Unite discussions up to {Month YYYY}.`, using the month of `max_date` (the newest selected message). This keeps a "what's the latest…" answer from being read as live information. A temporal question on `old_only` evidence gets the old-evidence note instead.
+
+   The note text is stored as `temporal_caveat_text`, its type as `temporal_caveat_kind` (`old_evidence`, `as_of`, or null), and the question check as `temporal_question_detected`.
+
+2. **Guard the output (Build Gemini Result), before persistence and posting.** Any temporal note the model wrote anyway (a "Note:"/"This reflects…" sentence about the discussions that names a year or says they are older/outdated) is removed. The Rule 6 nuance caveat, the weak-signal note, and years inside the answer body or citations are left alone. If a removed note named a year outside `min_year`–`max_year`, or called recent-only evidence old, `temporal_note_contradicted_evidence = true` is recorded.
+
+3. **Append.** For a cited, non-refusal answer, `temporal_caveat_text` is appended after the body. The body is trimmed to leave room, so the note survives Discord's length limit. `temporal_caveat_appended` records whether it was added.
+
+Observability fields on the core result: `selected_evidence_date_range`, `temporal_caveat_text`, `temporal_caveat_kind`, `temporal_question_detected`, `temporal_notes_removed_count`, `temporal_note_contradicted_evidence`, `temporal_caveat_appended`. The fixture tests are in `scripts/test-temporal-caveats.js`.
 
 ### 3.5 Whether to mention "based on TPM Unite history"
 
