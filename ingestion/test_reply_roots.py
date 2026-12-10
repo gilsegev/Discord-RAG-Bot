@@ -108,7 +108,9 @@ class ReplyRootTests(unittest.TestCase):
             [(str(_stable_id(chunk)), payload)], records, "c", "v11", "embed"
         )
         self.assertEqual(plan["rows"][0]["root_message_id"], "1")
-        self.assertIsNone(plan["rows"][0]["thread_id"])
+        # #63: thread_id is metadata only; a thread chunk with no exported
+        # thread_id keeps its stable channel_id there for compatibility.
+        self.assertEqual(plan["rows"][0]["thread_id"], "10")
 
     def test_incremental_forum_threads_use_distinct_stable_channel_ids(self):
         records = [
@@ -125,7 +127,8 @@ class ReplyRootTests(unittest.TestCase):
         ]
         groups = coalesce_work(work, records)
         self.assertEqual({group["channel_id"] for group in groups}, {"thread-a", "thread-b"})
-        self.assertTrue(all(group["thread_id"] is None for group in groups))
+        # #63: thread_id is carried through as metadata; grouping stays by channel_id.
+        self.assertTrue(all(group["thread_id"] == group["channel_id"] for group in groups))
 
     def test_new_descendant_and_late_ancestor_repair_use_existing_root(self):
         records = [message(1, 0), message(2, 1, 1), message(3, 2, 2)]
