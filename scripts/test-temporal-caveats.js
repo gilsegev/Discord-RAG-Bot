@@ -97,11 +97,17 @@ const recent = assemble([
 assert.strictEqual(recent.selected_evidence_date_range.recency_class, 'recent_only');
 assert.strictEqual(recent.temporal_caveat_text, '');
 assert.strictEqual(recent.temporal_honesty_required, false);
-const recentAnswer = generate(recent,
-  `Members describe a four-round loop (#tpm-interview-resources, ${recentYear}-01-15).\n\nNote: this reflects TPM Unite discussions from 2023 - the community may have more recent context.`);
+const recentClean = generate(recent, `Members describe a four-round loop (#tpm-interview-resources, ${recentYear}-01-15).`);
+assert(!OLD_NOTE_PATTERN.test(recentClean.discord_response_text), 'recent-only answer must not get an old-discussion note');
+assert.strictEqual(recentClean.temporal_caveat_appended, false);
+assert.strictEqual(recentClean.model_temporal_note_detected, false);
+// Model wrote a wrong note anyway: flagged, text left untouched (flag-only guard).
+const recentModelNote = `Members describe a four-round loop (#tpm-interview-resources, ${recentYear}-01-15).\n\nNote: this reflects TPM Unite discussions from 2023 - the community may have more recent context.`;
+const recentAnswer = generate(recent, recentModelNote);
 assert.strictEqual(recentAnswer.final_status, 'answered');
-assert(!OLD_NOTE_PATTERN.test(recentAnswer.discord_response_text), 'recent-only answer must not carry an old-discussion note');
-assert.strictEqual(recentAnswer.temporal_notes_removed_count, 1);
+assert.strictEqual(recentAnswer.discord_response_text, recentModelNote, 'guard must never edit the model text');
+assert.strictEqual(recentAnswer.model_temporal_note_detected, true);
+assert.strictEqual(recentAnswer.model_temporal_note_count, 1);
 assert.strictEqual(recentAnswer.temporal_note_contradicted_evidence, true);
 assert.strictEqual(recentAnswer.temporal_caveat_appended, false);
 
@@ -118,10 +124,13 @@ const oldBody = 'Members describe a four-round loop (#tpm-interview-resources, 2
 const oldAnswer = generate(old, oldBody);
 assert.strictEqual(oldAnswer.discord_response_text, oldBody + '\n\n' + old.temporal_caveat_text);
 assert.strictEqual(oldAnswer.temporal_caveat_appended, true);
-assert.strictEqual(oldAnswer.temporal_notes_removed_count, 0);
-// Model wrote its own (wrong-year) note: replaced, not duplicated.
-const oldWrongYear = generate(old, oldBody + ' Note: this reflects TPM Unite discussions from 2019 - the community may have more recent context.');
-assert.strictEqual(oldWrongYear.discord_response_text, oldBody + '\n\n' + old.temporal_caveat_text);
+assert.strictEqual(oldAnswer.model_temporal_note_detected, false);
+assert.strictEqual(oldAnswer.temporal_note_contradicted_evidence, false);
+// Model wrote its own (wrong-year) note: kept as written, computed note still appended, both flagged.
+const oldWrongYearText = oldBody + ' Note: this reflects TPM Unite discussions from 2019 - the community may have more recent context.';
+const oldWrongYear = generate(old, oldWrongYearText);
+assert.strictEqual(oldWrongYear.discord_response_text, oldWrongYearText + '\n\n' + old.temporal_caveat_text);
+assert.strictEqual(oldWrongYear.model_temporal_note_detected, true);
 assert.strictEqual(oldWrongYear.temporal_note_contradicted_evidence, true);
 // Single-year old evidence.
 const oldSingle = assemble([chunk('c1', '2023-02-01T00:00:00Z', '2023-02-03T00:00:00Z')]);
@@ -136,10 +145,14 @@ const mixed = assemble([
 assert.strictEqual(mixed.selected_evidence_date_range.recency_class, 'mixed');
 assert.strictEqual(mixed.temporal_caveat_text, '');
 const mixedBody = `Members say the loop now includes a system design round (#tpm-interview-resources, 2025-04-01), and recent posts confirm it (#tpm-interview-resources, ${recentYear}-02-10).`;
-const mixedAnswer = generate(mixed, mixedBody + '\n\nNote: this reflects TPM Unite discussions from 2023 - the community may have more recent context.');
-assert.strictEqual(mixedAnswer.discord_response_text, mixedBody, 'mixed evidence must not keep a single-year caveat');
-assert.strictEqual(mixedAnswer.temporal_notes_removed_count, 1);
-assert.strictEqual(mixedAnswer.temporal_note_contradicted_evidence, false, '2023 is inside the selected range, so it is stripped but not a range contradiction');
+const mixedClean = generate(mixed, mixedBody);
+assert.strictEqual(mixedClean.discord_response_text, mixedBody, 'mixed evidence gets no single-period note');
+assert.strictEqual(mixedClean.model_temporal_note_detected, false);
+const mixedModelNote = mixedBody + '\n\nNote: this reflects TPM Unite discussions from 2023 - the community may have more recent context.';
+const mixedAnswer = generate(mixed, mixedModelNote);
+assert.strictEqual(mixedAnswer.discord_response_text, mixedModelNote, 'guard must never edit the model text');
+assert.strictEqual(mixedAnswer.model_temporal_note_detected, true);
+assert.strictEqual(mixedAnswer.temporal_note_contradicted_evidence, false, '2023 is inside the selected range: detected, not a range contradiction');
 // Mixed answer that discusses years in content keeps that content.
 const contentYears = 'In 2023 members described three rounds (#tpm-interview-resources, 2023-06-01); by 2025 it was four (#tpm-interview-resources, 2025-04-01).';
 assert.strictEqual(generate(mixed, contentYears).discord_response_text, contentYears);
@@ -172,11 +185,14 @@ assert.strictEqual(asOfRecent.temporal_caveat_kind, 'as_of');
 assert.strictEqual(asOfRecent.temporal_caveat_text, 'Note: based on TPM Unite discussions up to ' + monthYear(newestRecent) + '.');
 const asOfBody = `Members describe a four-round loop (#tpm-interview-resources, ${recentYear}-01-15).`;
 assert.strictEqual(generate(asOfRecent, asOfBody).discord_response_text, asOfBody + '\n\n' + asOfRecent.temporal_caveat_text);
-// Model's own as-of note is replaced, not duplicated.
-const asOfDup = generate(asOfRecent, asOfBody + ` Note: this is based on discussions up to ${recentYear}.`);
-assert.strictEqual(asOfDup.discord_response_text, asOfBody + '\n\n' + asOfRecent.temporal_caveat_text);
+// Model's own as-of note: kept, computed note appended, double note flagged.
+const asOfDupText = asOfBody + ` Note: this is based on discussions up to ${recentYear}.`;
+const asOfDup = generate(asOfRecent, asOfDupText);
+assert.strictEqual(asOfDup.discord_response_text, asOfDupText + '\n\n' + asOfRecent.temporal_caveat_text);
+assert.strictEqual(asOfDup.model_temporal_note_detected, true);
+assert.strictEqual(asOfDup.temporal_note_contradicted_evidence, false);
 // Mixed evidence: as-of uses the newest date, never the oldest.
-const asOfMixed = assemble(mixed.selected_context.map(c => ({ ...c })), 'How does the Meta TPM loop work currently?');
+const asOfMixed = assemble(mixed.selected_context.map(c => ({ ...c })), 'What does the Meta TPM loop look like right now?');
 assert.strictEqual(asOfMixed.temporal_caveat_kind, 'as_of');
 assert.strictEqual(asOfMixed.temporal_caveat_text, 'Note: based on TPM Unite discussions up to ' + monthYear(asOfMixed.selected_evidence_date_range.max_date + 'T00:00:00Z') + '.');
 assert(!asOfMixed.temporal_caveat_text.includes('2023'));
@@ -193,15 +209,23 @@ assert.strictEqual(assemble(recentChunks).temporal_caveat_text, '');
 const knowQuestion = assemble(recentChunks, 'Do you know how to prepare for a TPM loop?');
 assert.strictEqual(knowQuestion.temporal_question_detected, false);
 assert.strictEqual(knowQuestion.temporal_caveat_text, '');
-for (const q of ['What is the current comp for Google TPMs?', 'Is Amazon hiring TPMs now?', 'What are interviews like these days?', 'Who is hiring this year?', 'What do loops look like nowadays?']) {
+for (const q of ['What are interviews like these days?', 'What do loops look like nowadays?', 'Who is hiring TPMs right now?', 'Latest news on the Shopify loop?']) {
   assert.strictEqual(assemble(recentChunks, q).temporal_caveat_kind, 'as_of', q);
 }
+// Non-timing uses of current/now/this year must not trigger (PR #82 review).
+for (const q of ['How do I explain my current role in a TPM interview?', "I'm now a PM, how do I move to TPM?", 'I am currently prepping for Meta, any tips?', 'I want to switch to TPM this year, where do I start?']) {
+  const r = assemble(recentChunks, q);
+  assert.strictEqual(r.temporal_question_detected, false, q);
+  assert.strictEqual(r.temporal_caveat_text, '', q);
+}
 
-// Guard leaves non-temporal caveats alone.
+// Detection ignores non-temporal caveats.
 const nuance = 'This reflects past TPM Unite discussions - the community may have more recent or personal context to add.';
 const weak = 'Note: retrieved context may not be a strong match for this question.';
 const kept = `${weak}\n\nMembers describe a four-round loop (#tpm-interview-resources, ${recentYear}-01-15).\n\n${nuance}`;
-assert.strictEqual(generate(recent, kept).discord_response_text, kept);
+const keptAnswer = generate(recent, kept);
+assert.strictEqual(keptAnswer.discord_response_text, kept);
+assert.strictEqual(keptAnswer.model_temporal_note_detected, false, 'nuance and weak-signal notes are not temporal notes');
 
 // Refusals and uncited answers never get the caveat.
 const oldRefusal = generate(old, old.refusal_text);
