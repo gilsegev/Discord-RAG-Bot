@@ -1,0 +1,11 @@
+{
+  "name": "discord-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Read-only MCP server over captured Discord messages",
+  "type": "module",
+  "main": "server.js",
+  "engines": { "node": ">=22" },
+  "scripts": { "start": "node server.js" },
+  "dependencies": { "pg": "8.23.1" }
+}
