@@ -88,6 +88,14 @@ const promptCheck = assemble([chunk('c1', '2023-02-01T00:00:00Z', '2023-02-03T00
 assert(!promptCheck.prompt.includes('{year}'), 'prompt must not ask the model to fill in a year');
 assert(promptCheck.prompt.includes('5. TEMPORAL NOTES: Do not write any note'));
 assert(!promptCheck.prompt.includes('Include the temporal honesty note'));
+// Old evidence is still enough to answer a "recent/latest" question (Dec 14 2026: the bot refused
+// "can you share any recent interview loops information about Amazon?" with only 2022 evidence,
+// but answered the same topic without "recent").
+assert(promptCheck.prompt.includes('Context is not insufficient just because it is old (Rule 5).'));
+assert(promptCheck.prompt.includes('answer from it even when the question asks for recent, latest, or current information; do not refuse because the discussions are old.'));
+assert(promptCheck.prompt.indexOf('Context is not insufficient just because it is old') < promptCheck.prompt.indexOf('3. CITATION'), 'the clarification sits in Rule 2, where the refusal decision is made');
+// The clarification must not tell the model to write the age itself (Rule 5 still forbids that).
+assert(promptCheck.prompt.includes('5. TEMPORAL NOTES: Do not write any note'));
 
 // 1. Recent-only evidence: no "old discussion" caveat, even if the model writes one.
 const recent = assemble([
