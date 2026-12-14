@@ -1,0 +1,4 @@
+node_modules
+*.md
+.env*
+test_e2e.mjs
