@@ -47,6 +47,50 @@ assert.deepStrictEqual(destinations(runner, 'Drain Timed Out?', 1), ['Wait For A
 assert.deepStrictEqual(destinations(runner, 'Apply Verified?', 1), ['Rollback Failed Validation']);
 assert.deepStrictEqual(destinations(runner, 'Post Regression Matches?', 1), ['Rollback Failed Validation']);
 assert(!JSON.stringify(runner).includes('qdrant.railway.internal'));
+
+// Baseline hardening (Dec 5 2026 freeze: RQ-001 reranker_failed -> 42/2/4 -> run left `created`).
+// 1. The reranker is woken before the run is created, and the warm-up can never block the run.
+assert.deepStrictEqual(destinations(runner, 'Verify Ready Attempt'), ['Warm Up Reranker']);
+assert.deepStrictEqual(destinations(runner, 'Warm Up Reranker'), ['Create Incremental Run']);
+const warmUp = node(runner, 'Warm Up Reranker');
+assert.match(warmUp.parameters.url, /RERANKER_URL/);
+assert.match(warmUp.parameters.url, /\/health/);
+assert.strictEqual(warmUp.onError, 'continueRegularOutput');
+assert.strictEqual(warmUp.retryOnFail, true);
+assert.strictEqual(warmUp.parameters.options.response.response.neverError, true);
+// 2. A baseline mismatch marks the run failed instead of throwing and leaving it `created`.
+assert.deepStrictEqual(destinations(runner, 'Require Accepted Baseline'), ['Baseline Accepted?']);
+assert.deepStrictEqual(destinations(runner, 'Baseline Accepted?', 0), ['Record Baseline Regression']);
+assert.deepStrictEqual(destinations(runner, 'Baseline Accepted?', 1), ['Fail Run After Baseline']);
+assert.deepStrictEqual(destinations(runner, 'Fail Run After Baseline'), ['Return Baseline Failure']);
+assert.match(node(runner, 'Fail Run After Baseline').parameters.query, /rag_fail_incremental_run\(/);
+assert.match(node(runner, 'Fail Run After Baseline').parameters.query, /Normalize Run Request/);
+assert.deepStrictEqual(node(runner, 'Fail Run After Baseline').credentials, node(runner, 'Verify Ready Attempt').credentials);
+assert(!node(runner, 'Require Accepted Baseline').parameters.jsCode.includes('throw'), 'baseline gate must not throw');
+
+const vm = require('vm');
+const runCode = (name, json, items = {}) => vm.runInNewContext(
+  `(function () { ${node(runner, name).parameters.jsCode}\n})()`,
+  { $json: json, $items: itemName => { assert(itemName in items, `unexpected $items(${itemName})`); return [{ json: items[itemName] }]; } }
+)[0].json;
+const accepted = runCode('Require Accepted Baseline', { statusCode: 200, body: { run_id: 'r1', case_count: 48, pass_count: 43, fail_count: 1, review_count: 4 } });
+assert.strictEqual(accepted.baseline_accepted, true);
+assert.strictEqual(accepted.run_id, 'r1', 'Record Baseline Regression reads $json.run_id');
+const dec5 = runCode('Require Accepted Baseline', { statusCode: 200, body: { run_id: 'r2', case_count: 48, pass_count: 42, fail_count: 2, review_count: 4 } });
+assert.strictEqual(dec5.baseline_accepted, false);
+assert.strictEqual(dec5.baseline_counts.pass_count, 42);
+const regressionDown = runCode('Require Accepted Baseline', { statusCode: 500, body: { error: 'boom' } });
+assert.strictEqual(regressionDown.baseline_accepted, false);
+assert.strictEqual(regressionDown.baseline_http_status, 500);
+const failure = runCode('Return Baseline Failure', { incremental_run_id: 'scheduled-x', run_state: 'failed', runtime_state: 'serving' }, {
+  'Require Accepted Baseline': dec5,
+  'Normalize Run Request': { incremental_run_id: 'scheduled-x' },
+});
+assert.strictEqual(failure.status, 'failed', 'controller records the attempt as failed');
+assert.strictEqual(failure.incremental_run_id, 'scheduled-x', 'controller alert carries the run id');
+assert.strictEqual(failure.qdrant_mutations, false);
+assert.strictEqual(failure.run_state, 'failed');
+assert.strictEqual(failure.failure_reason, 'baseline_regression_mismatch');
 assert.strictEqual(alerts.active, false);
 assert.match(node(alerts, 'Load Queued Incremental Alerts').parameters.query, /delivery_status='queued'/);
 assert.match(node(alerts, 'Prepare Alert Delivery').parameters.jsCode, /INCREMENTAL_ALERT_WEBHOOK_URL/);

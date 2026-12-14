@@ -83,7 +83,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        3860,
+        4080,
         0
       ]
     },
@@ -118,20 +118,20 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        4080,
+        4300,
         0
       ]
     },
     {
       "parameters": {
-        "jsCode": "const r=$json.body||$json; if(Number(r.case_count||r.total_cases)!==48||Number(r.pass_count)!==43||Number(r.fail_count)!==1||Number(r.review_count)!==4) throw new Error('baseline regression differs from accepted 43/1/4'); return [{json:r}];"
+        "jsCode": "const r=$json.body||$json; const counts={case_count:Number(r.case_count||r.total_cases||0),pass_count:Number(r.pass_count||0),fail_count:Number(r.fail_count||0),review_count:Number(r.review_count||0)}; const accepted=counts.case_count===48&&counts.pass_count===43&&counts.fail_count===1&&counts.review_count===4; return [{json:{...r,baseline_accepted:accepted,baseline_counts:counts,baseline_http_status:Number($json.statusCode||0)}}];"
       },
       "id": "p9c5-require-accepted-baseline",
       "name": "Require Accepted Baseline",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        4300,
+        4520,
         0
       ]
     },
@@ -166,7 +166,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        4520,
+        4960,
         0
       ]
     },
@@ -201,7 +201,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        4740,
+        5180,
         0
       ]
     },
@@ -215,7 +215,7 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.6,
       "position": [
-        4960,
+        5400,
         0
       ],
       "credentials": {
@@ -256,7 +256,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        5180,
+        5620,
         0
       ]
     },
@@ -270,7 +270,7 @@
       "type": "n8n-nodes-base.wait",
       "typeVersion": 1.1,
       "position": [
-        5400,
+        5840,
         0
       ],
       "webhookId": "p9c5-wait-drain"
@@ -285,7 +285,7 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.6,
       "position": [
-        5620,
+        6060,
         0
       ],
       "credentials": {
@@ -325,7 +325,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        5840,
+        6280,
         0
       ]
     },
@@ -359,7 +359,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        6060,
+        6500,
         160
       ]
     },
@@ -373,7 +373,7 @@
       "type": "n8n-nodes-base.postgres",
       "typeVersion": 2.6,
       "position": [
-        6280,
+        6720,
         160
       ],
       "credentials": {
@@ -392,7 +392,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        6500,
+        6940,
         160
       ]
     },
@@ -427,7 +427,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        6720,
+        7160,
         0
       ]
     },
@@ -462,7 +462,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        6940,
+        7380,
         0
       ]
     },
@@ -496,7 +496,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        7160,
+        7600,
         0
       ]
     },
@@ -531,7 +531,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        7380,
+        7820,
         0
       ]
     },
@@ -565,7 +565,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        7600,
+        8040,
         0
       ]
     },
@@ -600,7 +600,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        7820,
+        8260,
         0
       ]
     },
@@ -635,7 +635,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        8040,
+        8480,
         0
       ]
     },
@@ -648,7 +648,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        8260,
+        8700,
         0
       ]
     },
@@ -683,7 +683,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        8480,
+        8920,
         180
       ]
     },
@@ -718,7 +718,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        8700,
+        9140,
         180
       ]
     },
@@ -731,7 +731,102 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        8920,
+        9360,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ String($env.RERANKER_URL || 'http://reranker:8002/rerank').replace(/\\/rerank\\/?$/, '') + '/health' }}",
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "p9c5-warm-up-reranker",
+      "name": "Warm Up Reranker",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3860,
+        -180
+      ],
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput",
+      "notes": "Wakes the sleeping reranker before the baseline regression so the first case does not hit a cold start (Dec 5 2026: RQ-001 reranker_failed froze ingestion). Never blocks: on failure the run continues and the baseline gate decides."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "Baseline Accepted?-condition",
+              "leftValue": "={{ $json.baseline_accepted === true }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "p9c5-baseline-accepted-",
+      "name": "Baseline Accepted?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM rag_fail_incremental_run('{{ $items(\"Normalize Run Request\")[0].json.incremental_run_id }}','Require Accepted Baseline','baseline_regression_mismatch: got {{ $json.baseline_counts.case_count }}/{{ $json.baseline_counts.pass_count }}/{{ $json.baseline_counts.fail_count }}/{{ $json.baseline_counts.review_count }} (cases/pass/fail/review), accepted 48/43/1/4','{{ JSON.stringify({ baseline_regression_run_id: $json.run_id || null, baseline_counts: $json.baseline_counts, baseline_http_status: $json.baseline_http_status }).replace(/'/g, \"''\") }}'::jsonb);"
+      },
+      "id": "p9c5-fail-run-after-baseline",
+      "name": "Fail Run After Baseline",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        4980,
+        180
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "JcwnINxG4CstrGKy",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const b=$items('Require Accepted Baseline')[0].json; return [{json:{status:'failed',incremental_run_id:$items('Normalize Run Request')[0].json.incremental_run_id,qdrant_mutations:false,failure_reason:'baseline_regression_mismatch',baseline_counts:b.baseline_counts,baseline_regression_run_id:b.run_id||null,run_state:$json.run_state,runtime_state:$json.runtime_state}}];"
+      },
+      "id": "p9c5-return-baseline-failure",
+      "name": "Return Baseline Failure",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5200,
         180
       ]
     }
@@ -763,7 +858,7 @@
       "main": [
         [
           {
-            "node": "Create Incremental Run",
+            "node": "Warm Up Reranker",
             "type": "main",
             "index": 0
           }
@@ -796,7 +891,7 @@
       "main": [
         [
           {
-            "node": "Record Baseline Regression",
+            "node": "Baseline Accepted?",
             "type": "main",
             "index": 0
           }
@@ -1023,6 +1118,46 @@
         [
           {
             "node": "Return Rolled Back Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Warm Up Reranker": {
+      "main": [
+        [
+          {
+            "node": "Create Incremental Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Baseline Accepted?": {
+      "main": [
+        [
+          {
+            "node": "Record Baseline Regression",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Fail Run After Baseline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fail Run After Baseline": {
+      "main": [
+        [
+          {
+            "node": "Return Baseline Failure",
             "type": "main",
             "index": 0
           }
