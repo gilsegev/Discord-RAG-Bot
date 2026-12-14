@@ -743,7 +743,7 @@
           "response": {
             "response": {
               "fullResponse": true,
-              "neverError": true,
+              "neverError": false,
               "responseFormat": "json"
             }
           }
@@ -761,7 +761,7 @@
       "maxTries": 5,
       "waitBetweenTries": 5000,
       "onError": "continueRegularOutput",
-      "notes": "Wakes the sleeping reranker before the baseline regression so the first case does not hit a cold start (Dec 5 2026: RQ-001 reranker_failed froze ingestion). Never blocks: on failure the run continues and the baseline gate decides."
+      "notes": "Wakes the sleeping reranker before the baseline regression so the first case does not hit a cold start (Dec 5 2026: RQ-001 reranker_failed froze ingestion). Non-2xx (e.g. 503 while waking) counts as a failure so it is retried. Never blocks: after the last try the run continues and the baseline gate decides."
     },
     {
       "parameters": {
