@@ -212,6 +212,23 @@ class DiscordListener(discord.Client):
             self.seen_message_ids.popitem(last=False)
         return duplicate
 
+    @staticmethod
+    def _mentions_bot_role(message: discord.Message, bot_user_id: int) -> bool:
+        """True when the message mentions the bot's own managed role.
+
+        Discord creates a role with the bot's name when it joins a server, and
+        the @ autocomplete offers it next to the bot user. Both render the same,
+        but a role mention lands in role_mentions, not mentions.
+        """
+        for role in getattr(message, "role_mentions", None) or []:
+            tags = getattr(role, "tags", None)
+            if tags is not None and getattr(tags, "bot_id", None) == bot_user_id:
+                return True
+        guild = getattr(message, "guild", None)
+        self_role = getattr(guild, "self_role", None)
+        raw_role_ids = getattr(message, "raw_role_mentions", None) or []
+        return self_role is not None and self_role.id in raw_role_ids
+
     def _message_event(
         self, message: discord.Message, duplicate: bool
     ) -> dict[str, Any]:
@@ -223,7 +240,11 @@ class DiscordListener(discord.Client):
         parent_message_id = getattr(reference, "message_id", None)
         bot_user_id = self.user.id if self.user else None
         direct_mention = bool(
-            bot_user_id and any(user.id == bot_user_id for user in message.mentions)
+            bot_user_id
+            and (
+                any(user.id == bot_user_id for user in message.mentions)
+                or DiscordListener._mentions_bot_role(message, bot_user_id)
+            )
         )
         is_system_event = message.type not in {
             discord.MessageType.default,

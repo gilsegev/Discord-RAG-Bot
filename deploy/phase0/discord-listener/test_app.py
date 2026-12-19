@@ -126,6 +126,48 @@ class MessageCaptureEnvelopeTests(unittest.TestCase):
         self.assertEqual(event["message_type"], "reply")
         self.assertTrue(event["is_duplicate"])
 
+    def test_bot_role_mention_is_direct(self):
+        # Discord's @ autocomplete offers the bot's managed role (same name as
+        # the bot). Mentioning it must count as a direct mention (Dec 14 2026).
+        message = self.message()
+        message.role_mentions = [SimpleNamespace(id=555, tags=SimpleNamespace(bot_id=999))]
+        message.raw_role_mentions = [555]
+        event = app.DiscordListener._message_event(
+            self.listener(), message, duplicate=False)
+        self.assertEqual(event["trigger_source"], "discord_active")
+        self.assertTrue(event["is_direct_mention"])
+        self.assertTrue(event["allow_discord_post"])
+
+    def test_bot_self_role_raw_mention_is_direct(self):
+        # Role cache miss: role_mentions empty, but the raw ID is the bot's own role.
+        message = self.message()
+        message.role_mentions = []
+        message.raw_role_mentions = [555]
+        message.guild = SimpleNamespace(id=123, self_role=SimpleNamespace(id=555))
+        event = app.DiscordListener._message_event(
+            self.listener(), message, duplicate=False)
+        self.assertEqual(event["trigger_source"], "discord_active")
+
+    def test_other_role_mention_stays_passive(self):
+        message = self.message()
+        message.role_mentions = [
+            SimpleNamespace(id=556, tags=None),
+            SimpleNamespace(id=557, tags=SimpleNamespace(bot_id=1000)),
+        ]
+        message.raw_role_mentions = [556, 557]
+        message.guild = SimpleNamespace(id=123, self_role=SimpleNamespace(id=555))
+        event = app.DiscordListener._message_event(
+            self.listener(), message, duplicate=False)
+        self.assertEqual(event["trigger_source"], "discord_passive")
+        self.assertFalse(event["is_direct_mention"])
+        self.assertFalse(event["allow_discord_post"])
+
+    def test_plain_message_stays_passive(self):
+        event = app.DiscordListener._message_event(
+            self.listener(), self.message(), duplicate=False)
+        self.assertEqual(event["trigger_source"], "discord_passive")
+        self.assertFalse(event["allow_discord_post"])
+
     def test_thread_starter_is_not_corpus_eligible_message_type(self):
         message = self.message(thread=True)
         message.type = app.discord.MessageType.thread_starter_message
