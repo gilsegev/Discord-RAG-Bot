@@ -249,4 +249,31 @@ const longAnswer = generate(old, longBody);
 assert(longAnswer.discord_response_text.endsWith(old.temporal_caveat_text));
 assert(longAnswer.discord_response_text.length <= 1900);
 
+// Old-evidence note drops its "community may have more recent context" tail when the
+// answer already closes with the Rule 6 nuance caveat (Dec 14 2026 live answer showed both).
+const nuanceAnswer = `${oldBody}\n\n${nuance}`;
+const deduped = generate(old, nuanceAnswer);
+const shortOldNote = 'Note: this reflects TPM Unite discussions from 2022 to 2023.';
+assert.strictEqual(deduped.discord_response_text, `${nuanceAnswer}\n\n${shortOldNote}`);
+assert.strictEqual(deduped.temporal_caveat_appended, true);
+assert.strictEqual(deduped.temporal_caveat_shortened, true);
+assert.strictEqual((deduped.discord_response_text.match(/more recent/g) || []).length, 1, 'the "more recent" invitation appears once');
+assert.strictEqual(deduped.model_temporal_note_detected, false);
+// Without the nuance caveat, the full old-evidence note is kept.
+const plainOld = generate(old, oldBody);
+assert(plainOld.discord_response_text.endsWith(old.temporal_caveat_text));
+assert.strictEqual(plainOld.temporal_caveat_shortened, false);
+// As-of notes have no such tail and are never shortened.
+const asOfNuance = generate(asOfRecent, `Members describe a four-round loop (#tpm-interview-resources, ${recentYear}-01-15).\n\n${nuance}`);
+assert(asOfNuance.discord_response_text.endsWith(asOfRecent.temporal_caveat_text));
+assert.strictEqual(asOfNuance.temporal_caveat_shortened, false);
+// If truncation cuts the nuance caveat off, the full note comes back so the invitation isn't lost.
+const longNuance = generate(old, longBody + '\n\n' + nuance);
+assert(!/more recent or personal context/.test(longNuance.discord_response_text));
+assert(longNuance.discord_response_text.endsWith(old.temporal_caveat_text));
+assert.strictEqual(longNuance.temporal_caveat_shortened, false);
+assert(longNuance.discord_response_text.length <= 1900);
+// Refusals never get a note, shortened or not.
+assert.strictEqual(generate(old, old.refusal_text).temporal_caveat_shortened, false);
+
 console.log('temporal caveat checks passed');

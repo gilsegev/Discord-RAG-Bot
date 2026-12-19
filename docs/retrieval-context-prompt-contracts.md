@@ -424,7 +424,9 @@ The model never writes the year. Temporal notes come only from the dates of the 
 
 3. **Append.** For a cited, non-refusal answer, `temporal_caveat_text` is appended after the body. The body is trimmed to leave room, so the note survives Discord's length limit. `temporal_caveat_appended` records whether it was added.
 
-Observability fields on the core result: `selected_evidence_date_range`, `temporal_caveat_text`, `temporal_caveat_kind`, `temporal_question_detected`, `model_temporal_note_detected`, `model_temporal_note_count`, `temporal_note_contradicted_evidence`, `temporal_caveat_appended`. The fixture tests are in `scripts/test-temporal-caveats.js`.
+   **No double invitation.** The old-evidence note ends with "- the community may have more recent context", which repeats the Rule 6 nuance caveat ("...more recent or personal context to add."). When the posted body still ends with that nuance caveat, the note is appended without its tail: `Note: this reflects TPM Unite discussions from {years}.` The model's text is not edited. If truncation cuts the nuance caveat off, the full note is used. `temporal_caveat_shortened` records when this happens. As-of notes have no such tail and are never shortened.
+
+Observability fields on the core result: `selected_evidence_date_range`, `temporal_caveat_text`, `temporal_caveat_kind`, `temporal_question_detected`, `model_temporal_note_detected`, `model_temporal_note_count`, `temporal_note_contradicted_evidence`, `temporal_caveat_appended`, `temporal_caveat_shortened`. The fixture tests are in `scripts/test-temporal-caveats.js`.
 
 ### 3.5 Whether to mention "based on TPM Unite history"
 
