@@ -55,7 +55,7 @@
     },
     {
       "parameters": {
-        "jsCode": "return $input.all().map(item=>{const a=item.json; const configured=Boolean(String($env.INCREMENTAL_ALERT_WEBHOOK_URL||'').trim()); const reasons=a.alert_payload?.reasons||[]; return {json:{...a,configured,alert_url:String($env.INCREMENTAL_ALERT_WEBHOOK_URL||''),content:'['+String(a.severity).toUpperCase()+'] Incremental ingestion '+a.alert_code+' (attempt '+a.attempt_id+')'+(reasons.length?' — '+reasons.join(', '):'')}};});"
+        "jsCode": "return $input.all().map(item=>{const a=item.json; const configured=Boolean(String($env.INCREMENTAL_ALERT_WEBHOOK_URL||'').trim()); const reasons=a.alert_payload?.reasons||[]; return {json:{...a,configured,alert_url:String($env.INCREMENTAL_ALERT_WEBHOOK_URL||''),content:'['+String(a.severity).toUpperCase()+'] Incremental ingestion '+a.alert_code+' (attempt '+a.attempt_id+')'+(reasons.length?' \u2014 '+reasons.join(', '):'')}};});"
       },
       "id": "p9c5-prepare-alert-delivery",
       "name": "Prepare Alert Delivery",
@@ -148,14 +148,34 @@
     },
     {
       "parameters": {
-        "jsCode": "return [{json:{alert_id:$json.alert_id,delivery_status:'queued',reason:'INCREMENTAL_ALERT_WEBHOOK_URL_not_configured'}}];"
+        "operation": "executeQuery",
+        "query": "UPDATE rag_incremental_operator_alerts SET last_error='destination_not_configured'\nWHERE alert_id='{{ $json.alert_id }}'::uuid AND delivery_status='queued' RETURNING alert_id,delivery_status,last_error;"
       },
-      "id": "p9c5-keep-alert-queued",
-      "name": "Keep Alert Queued",
+      "id": "p9c5-flag-missing-alert-destination",
+      "name": "Flag Missing Alert Destination",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        10240,
+        100
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "JcwnINxG4CstrGKy",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "throw new Error('INCREMENTAL_ALERT_WEBHOOK_URL is not set: '+$input.all().length+' operator alert(s) are still queued and nobody has been told. Set the variable on the n8n service.');"
+      },
+      "id": "p9c5-fail-missing-alert-destination",
+      "name": "Fail Missing Alert Destination",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        10240,
+        10460,
         100
       ]
     }
@@ -216,7 +236,7 @@
         ],
         [
           {
-            "node": "Keep Alert Queued",
+            "node": "Flag Missing Alert Destination",
             "type": "main",
             "index": 0
           }
@@ -228,6 +248,17 @@
         [
           {
             "node": "Record Alert Delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Flag Missing Alert Destination": {
+      "main": [
+        [
+          {
+            "node": "Fail Missing Alert Destination",
             "type": "main",
             "index": 0
           }

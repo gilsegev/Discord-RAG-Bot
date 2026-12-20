@@ -57,7 +57,9 @@ assert.match(warmUp.parameters.url, /RERANKER_URL/);
 assert.match(warmUp.parameters.url, /\/health/);
 assert.strictEqual(warmUp.onError, 'continueRegularOutput');
 assert.strictEqual(warmUp.retryOnFail, true);
-assert.strictEqual(warmUp.parameters.options.response.response.neverError, true);
+// A 503 while the reranker wakes must count as a failure so retryOnFail retries it (Gil, #84 review).
+assert.strictEqual(warmUp.parameters.options.response.response.neverError, false);
+assert(warmUp.maxTries >= 3);
 // 2. A baseline mismatch marks the run failed instead of throwing and leaving it `created`.
 assert.deepStrictEqual(destinations(runner, 'Require Accepted Baseline'), ['Baseline Accepted?']);
 assert.deepStrictEqual(destinations(runner, 'Baseline Accepted?', 0), ['Record Baseline Regression']);
@@ -95,5 +97,34 @@ assert.strictEqual(alerts.active, false);
 assert.match(node(alerts, 'Load Queued Incremental Alerts').parameters.query, /delivery_status='queued'/);
 assert.match(node(alerts, 'Prepare Alert Delivery').parameters.jsCode, /INCREMENTAL_ALERT_WEBHOOK_URL/);
 assert.deepStrictEqual(destinations(alerts, 'Alert Destination Configured?', 0), ['Send Operator Alert']);
-assert.deepStrictEqual(destinations(alerts, 'Alert Destination Configured?', 1), ['Keep Alert Queued']);
+// A missing destination fails the execution visibly instead of holding alerts silently (Gil, #84 review).
+assert.deepStrictEqual(destinations(alerts, 'Alert Destination Configured?', 1), ['Flag Missing Alert Destination']);
+assert.deepStrictEqual(destinations(alerts, 'Flag Missing Alert Destination'), ['Fail Missing Alert Destination']);
+assert.match(node(alerts, 'Flag Missing Alert Destination').parameters.query, /last_error='destination_not_configured'/);
+assert.match(node(alerts, 'Flag Missing Alert Destination').parameters.query, /delivery_status='queued'/);
+assert.doesNotMatch(node(alerts, 'Flag Missing Alert Destination').parameters.query, /delivery_status\s*=\s*'(sent|failed|suppressed)'/, 'alerts must stay queued so they deliver once configured');
+assert.throws(() => vm.runInNewContext(`(function () { ${node(alerts, 'Fail Missing Alert Destination').parameters.jsCode}\n})()`, { $input: { all: () => [{}, {}] } }), /INCREMENTAL_ALERT_WEBHOOK_URL is not set: 2/);
+assert(!alerts.nodes.some(candidate => candidate.name === 'Keep Alert Queued'));
+
+// Abandoned-run sweep (Gil, #84 review): an unfinished run can no longer freeze every later night.
+const sweep = fs.readFileSync('deploy/phase0/sql/19-incremental-abandoned-run-sweep-migration.sql', 'utf8');
+const sweepFn = sweep.slice(sweep.indexOf('CREATE OR REPLACE FUNCTION rag_prepare_incremental_schedule_attempt('));
+assert(sweepFn.length > 100, 'migration redefines rag_prepare_incremental_schedule_attempt');
+const at = text => { const i = sweepFn.indexOf(text); assert(i >= 0, `missing: ${text}`); return i; };
+assert(at("interval '2 hours'") < at('SELECT count(*) INTO v_unfinished_count'), 'sweep runs before overlapping runs are counted');
+assert(at("v_stale.run_state='created'") < at('PERFORM rag_fail_incremental_run('), 'only created runs are auto-failed');
+at("v_runtime.runtime_state='serving'");
+at('v_runtime.active_incremental_run_id IS NULL');
+assert.strictEqual((sweepFn.match(/PERFORM rag_fail_incremental_run\(/g) || []).length, 1);
+assert(at('INSERT INTO rag_incremental_schedule_attempts(') < at('PERFORM rag_queue_incremental_alert('), 'alerts are queued after the attempt row exists (FK)');
+at("'incremental_run_abandoned'"); at("'incremental_run_stuck'"); at("'stuck:'||v_stale.incremental_run_id");
+// Everything outside the sweep is the original 12-phase9c5 function, unchanged.
+const original = fs.readFileSync('deploy/phase0/sql/12-phase9c5-scheduled-readiness-migration.sql', 'utf8');
+const fnText = text => { const i = text.indexOf('CREATE OR REPLACE FUNCTION rag_prepare_incremental_schedule_attempt('); return text.slice(i, text.indexOf('$$;', i) + 3); };
+const normalize = text => fnText(text)
+  .replace(/    v_stale RECORD;[\s\S]*?    v_alert JSONB;\n/, '')
+  .replace(/    -- Abandoned-run sweep[\s\S]*?    END LOOP;\n\n/, '')
+  .replace(/\n    FOR v_alert IN[\s\S]*?    END LOOP;\n/, '')
+  .replace(",'abandoned_runs_failed',v_abandoned", '');
+assert.strictEqual(normalize(sweep), fnText(original), 'sweep migration changes nothing else in the function');
 console.log('phase9c5 workflow checks passed');
