@@ -152,20 +152,47 @@ A 30-minute outage produces about 3 messages per reason, not one per user questi
   - key scrubbing
   - the alert line, including the 150-character excerpt and the Discord length limit
 - **Workflow:** extend the existing workflow tests to check that intake sends `final_status = failed` to the new branch, and that the alert insert uses the dedupe key.
-- **Live (production, safe):** a manual run of the core with a deliberately wrong model name in `gemini_url`, which gives a real 404. Expected:
-  - the GENERATION FAILURE string in the test channel
-  - a `rag_transactions` row with `failure_reason = gemini_model_not_found` and the raw response in `generation_metadata`
-  - one `#bot-ops` line, and a second run within 10 minutes turns it into `×2` instead of a new message
+- **Live end-to-end failure drills:** see §8.1. These are the exit criteria.
 - **Regression:** the retrieval-only suite must be unchanged (this design touches only the generation path).
+
+### 8.1 Live failure drills (exit criteria)
+
+Unit tests prove the classifier. The drills prove the **whole mechanism** against the real Gemini API in production: intake, core, classifier, transaction record, user-facing Discord post, alert queue, outbox delivery and the `#bot-ops` message. **This work is not done until every drill below passes and the evidence is attached to the PR.**
+
+**How faults are injected.** The intake request gets an optional `fault_injection` field. It's honoured **only** when `trigger_source` is `manual` or `evaluator_manual` and `response_mode = discord_test`. For Discord-triggered calls it's ignored and logged, so a member can't trigger it. The fault changes only that one request; production config and `GEMINI_API_KEY` are never touched. Each drill posts its question to the test channel through intake, so the user-facing reply is exercised too, not just the core.
+
+| # | Drill | `fault_injection` | What Gemini actually does | Expected reason | Path it proves |
+|---|---|---|---|---|---|
+| D1 | Wrong model | `{"model": "gemini-does-not-exist"}` | Real 404 | `gemini_model_not_found` | Named failure, no retry |
+| D2 | Bad API key | `{"api_key": "invalid-drill-key"}` | Real rejection (Google has returned 400 `API_KEY_INVALID` or 401 for this; either is accepted) | `gemini_auth_failed` (401) or `gemini_generation_failed` (400) | Auth handling, or the generic bucket with Google's message verbatim |
+| D3 | Mangled request | `{"body_patch": {"generationConfig": {"temperature": "not-a-number"}}}` | Real 400 `INVALID_ARGUMENT` | `gemini_generation_failed` | Generic bucket: verbatim code and message in the alert, full body on the transaction |
+| D4 | Unreachable | `{"url": "https://10.255.255.1/"}` with a 5 s timeout | No response | `gemini_unavailable` | Transport failure, the single retry (`gemini_retry_count = 1`), timeout handling |
+| D5 | Passive failure | D1's fault, sent as `trigger_source = discord_passive` in the test channel | Real 404 | `gemini_model_not_found` | Passive stays silent in Discord but still records and alerts |
+| D6 | Recovery | No fault, a known-good question | Normal answer | success | Nothing sticky is left behind; the normal path still answers with citations |
+
+402 (credits depleted) and 429 (rate limited) can't be forced safely in production, so unit fixtures cover them. The D3 path proves the generic route that an unexpected code would take.
+
+**Pass criteria for each failure drill (D1–D5):**
+
+1. **User-facing:** D1–D4 post exactly the GENERATION FAILURE string in the test channel, never the CONTEXT string. D5 posts nothing.
+2. **Record:** `rag_transactions` has `final_status = failed`, the expected `failure_reason`, and `generation_metadata` holds the status, code, message and raw response, with no API key or drill key in it.
+3. **Alert:** a `#bot-ops` line arrives within 10 minutes in the §6.1 format. Its txn and n8n execution ids open the right records.
+4. **Dedupe:** D1 is run twice within one 5-minute poll and produces **one** `#bot-ops` line showing `×2`.
+5. **Trace:** the Phoenix Gemini span carries the reason and code.
+
+**Evidence attached to the PR:** one screenshot of the test channel, one of `#bot-ops`, and a query output per drill (`SELECT final_status, failure_reason, generation_metadata->'gemini_status_code', generation_metadata->'gemini_error_code' FROM rag_transactions WHERE …`).
+
+**When to rerun:** before merge, and again after any later change to the Gemini node, the classifier, intake routing or the alert workflow. A short runbook entry makes the drills repeatable by anyone with production access.
 
 ## 9. Implementation plan
 
 1. Classifier module plus unit tests, built into the n8n node, following the `scripts/build-passive-llm-gate.js` pattern.
-2. Core workflow: classifier, single retry for transient failures, 60 s timeout, new output fields, the **Queue Gemini Failure Alert** node.
+2. Core workflow: classifier, single retry for transient failures, 60 s timeout, new output fields, the **Queue Gemini Failure Alert** node, and the guarded `fault_injection` hook (§8.1), with a unit test that Discord-triggered calls ignore it.
 3. Intake workflow: three-way `Post Answer?` and the **Prepare Discord Generation Failure** node.
 4. Alert workflow: the `gemini_*` branch in the formatter.
-5. Docs: contract §3.2 (third class), `docs/Alerting.md`, and the operator runbook (credits, auto-reload, how to look up a transaction from an alert).
-6. Deploy: `npm run n8n:push` for core, intake and alerts, then the live test in §8.
+5. Docs: contract §3.2 (third class), `docs/Alerting.md`, and the operator runbook (credits, auto-reload, how to look up a transaction from an alert, how to run the drills).
+6. Deploy: `npm run n8n:push` for core, intake and alerts.
+7. **Exit gate:** run drills D1–D6 (§8.1) in production and attach the evidence to the PR. The PR leaves draft only when all of them pass.
 
 The daily usage line in §7 can follow in a separate PR.
 
