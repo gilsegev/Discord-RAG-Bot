@@ -83,10 +83,10 @@ Anything matching a `key=…` or `AIza…` pattern is scrubbed before storage. T
 
 Add a **third refusal class** to `retrieval-context-prompt-contracts.md` §3.2:
 
-**GENERATION FAILURE** means the answer couldn't be generated because of a system problem, not a gap in the corpus. Proposed exact single-line string (wording is CtrlAltDeliver's call):
+**GENERATION FAILURE** means the answer couldn't be generated because of a system problem, not a gap in the corpus. Exact single-line string:
 
 ```
-I couldn't generate an answer right now because of a temporary problem on my side, please try again in a few minutes.
+I was unable to generate an answer for you due to a Gemini availability issue. The TPM Unite admin team has been notified and will work on it ASAP.
 ```
 
 | Trigger source | On generation failure |
@@ -203,10 +203,9 @@ The daily usage line in §7 can follow in a separate PR.
 
 ## 10. Open questions for review
 
-1. **The user string.** Is the proposed wording right? Should it suggest asking the community, as the CONTEXT string does?
-2. **Alert latency.** Is a delay of up to 5 minutes fine for critical Gemini alerts, or should critical ones post directly as well as being queued?
-3. **Table naming.** Reusing `rag_incremental_operator_alerts` and `INCREMENTAL_ALERT_WEBHOOK_URL` avoids a migration, but the names become misleading. Rename later in a separate PR?
-4. **Warnings.** `gemini_output_integrity_failed` is the only warning. Should it alert per window like the others, or only appear in the daily summary?
+1. **Alert latency.** Is a delay of up to 5 minutes fine for critical Gemini alerts, or should critical ones post directly as well as being queued?
+2. **Table naming.** Reusing `rag_incremental_operator_alerts` and `INCREMENTAL_ALERT_WEBHOOK_URL` avoids a migration, but the names become misleading. Rename later in a separate PR?
+3. **Warnings.** `gemini_output_integrity_failed` is the only warning. Should it alert per window like the others, or only appear in the daily summary?
 
 ## Out of scope
 
