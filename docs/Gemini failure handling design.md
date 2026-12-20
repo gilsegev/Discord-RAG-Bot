@@ -10,7 +10,7 @@ When the Gemini call fails, the bot must:
 
 1. **Detect** it. Anything that isn't a clean success is a failure.
 2. **Tell the user the truth.** A generation failure gets its own message, not the "not enough context" refusal.
-3. **Tell the maintainers.** Post a short alert in `#bot-ops` that points to the full record, without flooding the channel.
+3. **Tell the maintainers.** Post a short alert in `#bot-ops` that points to the full record.
 
 Passive posting (Phase 2/3) must not be turned on until this is live.
 
@@ -120,24 +120,25 @@ No new transaction columns are needed:
 One short line per alert, with a pointer to the full record. Never the whole Google body:
 
 ```
-[CRITICAL] Gemini generation failed ×3 since 14:02 UTC — 429 RESOURCE_EXHAUSTED: "You exceeded your current quota…" · txn 8f3a… · n8n exec 61234
+[CRITICAL] Gemini rate limited — 429 RESOURCE_EXHAUSTED: "You exceeded your current quota…" · txn 8f3a… · n8n exec 61234
 ```
 
 - **Severity, then reason.** Known reasons use a readable label (`credits depleted`, `rate limited`…), and the generic bucket reads "generation failed".
-- **Count and first-seen time** come from deduplication (§6.2).
 - **Status and code**, then **the first ~150 characters of the message**. For 200 failures, the block or finish reason (`200 blocked: SAFETY`, `200 stopped: MAX_TOKENS`).
 - **The action hint** from §3.2, for known reasons only.
-- **The transaction id and n8n execution id** of the most recent occurrence. Look up the full response in `rag_transactions.generation_metadata` by the transaction id, or open the execution in n8n.
+- **The transaction id and n8n execution id** of the failed call. Look up the full response in `rag_transactions.generation_metadata` by the transaction id, or open the execution in n8n.
 
-### 6.2 Delivery and deduplication
+### 6.2 Delivery
 
 This reuses the existing outbox. No new webhook, no migration:
 
 1. When a call fails, a new core node, **Queue Gemini Failure Alert**, adds a row to `rag_incremental_operator_alerts`, the queue the nightly-ingestion alerts already use (its `attempt_id` foreign key is nullable). The node uses `onError: continueRegularOutput`, so alerting can never block or delay the user's reply.
-2. **Dedupe key** = reason + 10-minute window, for example `gemini:gemini_rate_limited:2026-12-19T14:00`. Within that window, a repeat failure updates the queued row (`ON CONFLICT (dedupe_key) DO UPDATE`): it increments `count` and refreshes the latest transaction and execution ids, instead of adding a row.
+2. The row's `dedupe_key` is `gemini:<transaction_id>`, so the same failed call can't be queued twice, but every failed call gets its own alert.
 3. The existing **RAG Incremental Operator Alerts - Phase 9C.5** workflow checks the queue every 5 minutes. It posts to `#bot-ops` through `INCREMENTAL_ALERT_WEBHOOK_URL`, as it does today, and since #86 it fails loudly if that URL is unset. Its formatter, `Prepare Alert Delivery`, gets a branch for `gemini_*` codes that builds the §6.1 line. Nightly-ingestion alerts are formatted exactly as before.
 
-A 30-minute outage produces about 3 messages per reason, not one per user question. Alerts arrive up to about 5 minutes after the failure, because of the polling interval.
+**One alert per failed call.** Counting repeated alerts instead of posting each one is an alert-system improvement for every alert type, not just Gemini. It's deferred in `docs/Launch readiness.md`. Without it, an outage posts one line per failed question. The worst production stretch so far (180 failures, Nov 5–26) averaged about 9 a day, so the volume is manageable for now.
+
+Alerts arrive up to about 5 minutes after the failure, because of the polling interval.
 
 ## 7. Credit balance
 
@@ -156,7 +157,7 @@ A 30-minute outage produces about 3 messages per reason, not one per user questi
   - both error-body formats
   - key scrubbing
   - the alert line, including the 150-character excerpt and the Discord length limit
-- **Workflow:** extend the existing workflow tests to check that intake sends `final_status = failed` to the new branch, and that the alert insert uses the dedupe key.
+- **Workflow:** extend the existing workflow tests to check that intake sends `final_status = failed` to the new branch, and that each failed call queues exactly one alert.
 - **Live end-to-end failure drills:** see §8.1. These are the exit criteria.
 - **Regression:** the retrieval-only suite must be unchanged (this design touches only the generation path).
 
@@ -182,8 +183,7 @@ Unit tests prove the classifier. The drills prove the **whole mechanism** agains
 1. **User-facing:** D1–D4 post exactly the GENERATION FAILURE string in the test channel, never the CONTEXT string. D5 posts nothing.
 2. **Record:** `rag_transactions` has `final_status = failed`, the expected `failure_reason`, and `generation_metadata` holds the status, code, message and raw response, with no API key or drill key in it.
 3. **Alert:** a `#bot-ops` line arrives within 10 minutes in the §6.1 format. Its txn and n8n execution ids open the right records.
-4. **Dedupe:** D1 is run twice within one 5-minute poll and produces **one** `#bot-ops` line showing `×2`.
-5. **Trace:** the Phoenix Gemini span carries the reason and code.
+4. **Trace:** the Phoenix Gemini span carries the reason and code.
 
 **Evidence attached to the PR:** one screenshot of the test channel, one of `#bot-ops`, and a query output per drill (`SELECT final_status, failure_reason, generation_metadata->'gemini_status_code', generation_metadata->'gemini_error_code' FROM rag_transactions WHERE …`).
 
