@@ -8,93 +8,73 @@ Related: `docs/Launch readiness.md` (Phase 1), `docs/retrieval-context-prompt-co
 
 When the Gemini call fails, the bot must:
 
-1. **Detect** the failure precisely: what failed and why, from the HTTP status, the error body and the response's block or finish reasons.
-2. **Tell the user the truth.** A generation failure must post its own message, not the "not enough context" refusal.
-3. **Tell the maintainers.** Every failure is recorded with a specific reason, and failures raise an alert in `#bot-ops` without flooding it.
+1. **Detect** it. Anything that isn't a clean success is a failure.
+2. **Tell the user the truth.** A generation failure gets its own message, not the "not enough context" refusal.
+3. **Tell the maintainers.** Post a short alert in `#bot-ops` that points to the full record, without flooding the channel.
 
 Passive posting (Phase 2/3) must not be turned on until this is live.
 
 ## 2. What happens today
 
 - `RAG Core Execution - Phase 8` → **Gemini Generation** (HTTP node, `neverError: true`, no retry) → **Build Gemini Result**.
-- **Build Gemini Result** already sets `generation_failed`, `final_status = 'failed'` and a coarse `gemini_failure_reason`: `gemini_model_not_found` (404), `gemini_auth_failed` (401/403), `gemini_output_integrity_failed`, `gemini_malformed_response`, and a catch-all `gemini_api_failed` for everything else, including 402, 429 and 5xx.
+- **Build Gemini Result** already sets `generation_failed`, `final_status = 'failed'` and a coarse `gemini_failure_reason`.
 - **The bug is in intake.** In `RAG Intake + Routing - Phase 9`, **Post Answer?** checks only `final_status == 'answered'`. Its false branch goes to **Prepare Discord Refusal**, which always posts `refusal_text` (the CONTEXT string). A failed generation is therefore posted as "I don't have enough TPM Unite specific context…". The Nov 26 out-of-credits Meta question did exactly this.
 - No alert is raised. The failure is visible only in Phoenix and in `rag_transactions`, if someone looks.
 
-## 3. What Gemini can return
+## 3. Approach: define success strictly, name a few failures, bucket the rest
 
-Sources: Google's official docs, read 2026-12-19 (the old `ai.google.dev` URLs now redirect to `aistudio.google.com`):
-- [API errors](https://aistudio.google.com/docs/api-errors): status table and error body
-- [Troubleshooting](https://aistudio.google.com/docs/troubleshooting): retry guidance and 403 cases
-- [generateContent reference](https://aistudio.google.com/api-reference/generate-content): `FinishReason` and `BlockReason` enums
-- [Rate limits](https://aistudio.google.com/docs/rate-limits)
-- [Billing](https://aistudio.google.com/docs/billing)
+We don't mirror Google's full list of error codes in our logic. Google adds codes and stop reasons over time, and the docs say unlisted errors fall back to a generic name. Instead:
 
-Caveats that shape the design:
+1. **Success** is defined strictly (§3.1). Anything else is a failure.
+2. **A short list of well-known failures** (§3.2) gets a name, because each needs a *different action* or retry behaviour.
+3. **Everything else** is `gemini_generation_failed`. It's handled exactly like a known failure (the user is told, an alert is raised), and Google's response is saved in full so a person can read what happened.
 
-- **The status table is documented for the Interactions API**, with a snake_case body (`{"error":{"code":"quota_exceeded","message":"…"}}`). `generateContent` has historically returned the Google-standard body (`{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"…","details":[…]}}`). The docs don't say which shape `generateContent` uses today, so **the classifier reads both shapes and keys primarily on the HTTP status**.
-- Google's rule for undocumented codes: "Any error code not listed above falls back to the `snake_case` version of the HTTP status." The list is therefore not closed. That is why the design always has an **unknown** bucket.
-- Retry rule from the docs: "Only retry on transient errors (like `429`, `408`, or `5xx`). Do not retry on client errors (like `400`, `402`, or `403`)."
-- **A response can be HTTP 200 and still fail.** A blocked prompt returns no candidates and sets `promptFeedback.blockReason`. A candidate can stop for reasons other than `STOP`.
+New Google codes need no code change: they land in the generic bucket with their raw values attached. Appendix A keeps Google's full list as a **reference for whoever reads an alert**, not as logic.
 
-## 4. Classification
+### 3.1 Success
 
-A single pure function, `classifyGeminiResponse(statusCode, body, transportError)`, returns:
-- `outcome`: `success` / `failure`
-- `gemini_failure_reason`: the machine code below
-- `severity`: `critical` / `warning`
-- `retryable`: true or false
-- `detail`: raw status, `error.code`, `error.status`, first 300 characters of `error.message`, `blockReason`, `finishReason`, `retryDelay` if present
+All of these must hold:
 
-Evaluation order: transport → HTTP status → `promptFeedback.blockReason` → `finishReason` → the existing output contract checks.
+- HTTP status 200
+- `promptFeedback.blockReason` absent
+- at least one candidate, with `finishReason = STOP`
+- the response passes the existing output contract checks (valid JSON contract, no leaked drafting text)
 
-### 4.1 Transport and HTTP status
+The citation guard and model-refusal handling after that are unchanged. Those are CONTEXT refusals, not failures.
 
-| Condition | Gemini code(s) | `gemini_failure_reason` | Retry | Severity | Meaning / operator action |
-|---|---|---|---|---|---|
-| No response, connection error, n8n timeout (status 0) | — | `gemini_unreachable` | yes | critical | Network or DNS problem, or Gemini down |
-| 400 | `failed_precondition` | `gemini_billing_blocked` | no | critical | Billing disabled. Fix in AI Studio |
-| 400, 416, 501 | `invalid_request`, `parameter_unknown`, `out_of_range`, `unimplemented` | `gemini_bad_request` | no | critical | Our request is wrong (code or model change). Fix the workflow |
-| 401 | `authentication` | `gemini_auth_failed` | no | critical | Key missing, invalid or expired. Rotate `GEMINI_API_KEY` |
-| **402** | `payment_required` | **`gemini_credits_depleted`** | **no** | critical | Prepay balance is empty. Add credits in AI Studio → Billing |
-| 403 | `permission_denied` (incl. leaked key, verification, billing issue) | `gemini_permission_denied` | no | critical | Project restricted or key revoked. Message text says which |
-| 404 | `not_found`, `model_not_found` | `gemini_model_not_found` | no | critical | Model name retired or wrong |
-| 408, 504 | `deadline_exceeded` | `gemini_timeout` | yes | critical | Slow upstream |
-| 409 | `aborted` | `gemini_aborted` | yes | warning | Transient conflict |
-| 429 | `rate_limit_exceeded`, `too_many_requests` | `gemini_rate_limited` | yes (backoff) | critical | Per-minute limit. Will self-heal |
-| 429 | `quota_exceeded`, or a message naming daily quota or spend cap | `gemini_quota_exhausted` | no | critical | Daily quota, 10-minute spend cap or monthly tier cap. Won't heal until reset |
-| 429, cause not determinable | `RESOURCE_EXHAUSTED` only | `gemini_rate_limited` | yes, once | critical | Treated as transient. Raw body kept for diagnosis |
-| 499 | `cancelled` | `gemini_cancelled` | yes | warning | Request cut off (our timeout) |
-| 500, 503 | `api_error`, `service_unavailable` | `gemini_unavailable` | yes | critical | Gemini overloaded or down |
-| **Any other 4xx** | anything | **`gemini_unknown_client_error`** | no | critical | Unlisted code. Raw status and body in the alert |
-| **Any other 5xx** | anything | **`gemini_unknown_server_error`** | yes, once | critical | Unlisted code. Raw status and body in the alert |
-| **Any other status** (1xx/3xx/unexpected) | anything | **`gemini_unknown_status`** | no | critical | Unlisted code. Raw status and body in the alert |
+### 3.2 Well-known failures
 
-### 4.2 HTTP 200 that still failed
-
-| Condition | `gemini_failure_reason` | Retry | Severity | Notes |
+| Reason | Matches | Retry (active calls) | Severity | Alert's action hint |
 |---|---|---|---|---|
-| `promptFeedback.blockReason` set (`SAFETY`, `BLOCKLIST`, `PROHIBITED_CONTENT`, `IMAGE_SAFETY`, `OTHER`, unspecified), no candidates | `gemini_prompt_blocked` | no | warning | Gemini refused the prompt. Stage 0 should have caught PII cases, so a burst here is worth reviewing |
-| No candidates, no `blockReason` | `gemini_malformed_response` | yes, once | warning | Not documented. Treated as malformed |
-| `finishReason = MAX_TOKENS` | `gemini_output_truncated` | no | warning | `maxOutputTokens: 5000` includes thinking tokens. A rise means the cap or prompt needs tuning |
-| `finishReason` in `SAFETY`, `RECITATION`, `BLOCKLIST`, `PROHIBITED_CONTENT`, `SPII`, `LANGUAGE` | `gemini_output_blocked` | no | warning | Sub-reason kept in `detail.finish_reason` |
-| `finishReason = PUP_LIMITED_DISABLED` | `gemini_account_restricted` | no | critical | Account limited for policy violations. Escalate to Gil |
-| `finishReason` in `OTHER`, `MALFORMED_RESPONSE`, `MISSING_THOUGHT_SIGNATURE`, `FINISH_REASON_UNSPECIFIED`, or missing | `gemini_malformed_response` | yes, once | warning | |
-| `finishReason` in the image and tool values (`IMAGE_*`, `NO_IMAGE`, `MALFORMED_FUNCTION_CALL`, `UNEXPECTED_TOOL_CALL`, `TOO_MANY_TOOL_CALLS`), or `ESCALATION`, `CONTINUATION` | `gemini_unexpected_finish_reason` | no | critical | We send no tools or images, so these mean the API changed under us |
-| **Any `finishReason` not in the documented enum** | **`gemini_unknown_finish_reason`** | no | critical | Unknown bucket. Raw value in the alert |
-| `finishReason = STOP` but the JSON contract is invalid, or drafting text leaked | `gemini_output_integrity_failed` | no | warning | Existing check, unchanged |
-| `finishReason = STOP`, valid contract | **success** | — | — | The citation guard and model-refusal handling continue as today (those are CONTEXT refusals, not failures) |
+| `gemini_credits_depleted` | HTTP 402 | no | critical | Add credits in AI Studio → Billing |
+| `gemini_rate_limited` | HTTP 429 | once, after `retryDelay` (≤10 s) or 3 s | critical | Rate limit, quota or spend cap. Message says which |
+| `gemini_auth_failed` | HTTP 401, 403 | no | critical | Key invalid, revoked or project restricted. Check `GEMINI_API_KEY` |
+| `gemini_model_not_found` | HTTP 404 | no | critical | Model name retired or wrong. Fix `gemini_url` |
+| `gemini_unavailable` | HTTP 5xx, 408, timeout, no response | once, after 3 s | critical | Gemini down or slow. Usually self-heals |
+| `gemini_output_integrity_failed` | 200 + `STOP`, but the output contract fails | no | warning | Existing check, unchanged |
+| **`gemini_generation_failed`** | **anything else**: other statuses, blocked prompts, other stop reasons, no candidates | no | critical | Read the code and message. Appendix A explains them |
 
-This gives the three-way split you asked for: **success**, **known failure** (a specific reason, reported) and **unknown** (`gemini_unknown_*`, always reported as critical, with the raw values).
+Retries apply only to the two transient classes, at most once, and only for active calls. Passive and regression runs never retry. The HTTP node gets an explicit 60 s timeout, so a hung call becomes `gemini_unavailable` instead of holding the execution lease.
 
-### 4.3 Retry policy
+### 3.3 What is captured for every failure
 
-- **Only `retryable` classes get retried**, at most **one retry** for active calls. The wait is `retryDelay` from the body when present (capped at 10 s), otherwise 3 s.
-- Retrying doesn't change classification. After the last attempt, the final outcome is what gets recorded and alerted.
-- **Passive and regression runs don't retry**, which avoids spending latency and quota on messages that may never post.
-- An explicit request timeout of 60 s is set on the HTTP node, so a hung call becomes `gemini_unreachable` or `gemini_timeout` instead of hanging the execution lease.
+Gemini errors are structured, so the same few fields are captured every time:
 
-## 5. User-facing behaviour (refusal contract change)
+| Field | Source | Example |
+|---|---|---|
+| `gemini_status_code` | HTTP status (0 if no response) | `429` |
+| `gemini_error_code` | `error.status`, or `error.code` when it's a name | `RESOURCE_EXHAUSTED` |
+| `gemini_error_message` | `error.message`, usually one or two sentences | `You exceeded your current quota…` |
+| `gemini_block_reason` | `promptFeedback.blockReason` (200 responses) | `SAFETY` |
+| `gemini_finish_reason` | `candidates[0].finishReason` (200 responses) | `MAX_TOKENS` |
+| `gemini_raw_response` | the whole body, including `error.details`, up to 8 KB | — |
+| `gemini_retry_count` | 0 or 1 | `1` |
+
+The classifier reads both error-body formats Google uses: the newer one (`{"error":{"code":"quota_exceeded","message":…}}`) and the older one (`{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":…,"details":[…]}}`). It keys on the HTTP status first.
+
+Anything matching a `key=…` or `AIza…` pattern is scrubbed before storage. The key is sent in a header, and Google's error bodies don't normally include it or the prompt, but the scrub is cheap.
+
+## 4. User-facing behaviour (refusal contract change)
 
 Add a **third refusal class** to `retrieval-context-prompt-contracts.md` §3.2:
 
@@ -104,83 +84,149 @@ Add a **third refusal class** to `retrieval-context-prompt-contracts.md` §3.2:
 I couldn't generate an answer right now because of a temporary problem on my side, please try again in a few minutes.
 ```
 
-Rules:
-
 | Trigger source | On generation failure |
 |---|---|
 | `discord_active` | Post the GENERATION FAILURE string as a reply |
 | `discord_passive` | Post nothing (fail closed, as today). Record and alert only |
-| regression / CI / manual | Post nothing. The result row carries `final_status = failed` and the specific reason |
+| regression / CI / manual | Post nothing. The result row carries `final_status = failed` and the reason |
 
-The taxonomy table in §3.2.2 gains one row per `gemini_*` reason above, all mapped to the GENERATION FAILURE string. The stage is "Generation", after context assembly. Gate precedence is unchanged: Stage 0 SAFETY and the CONTEXT gates run first, and Gemini is never called when they refuse (#76).
-
-The same string is used for every failure reason. Users never see codes, quota or billing details.
+The same string is used for every failure reason. Users never see codes, quota or billing details. Gate precedence is unchanged: Stage 0 SAFETY and the CONTEXT gates run first, and Gemini is never called when they refuse (#76).
 
 ### Workflow changes
 
 - **Intake, `Post Answer?`** becomes a three-way switch on `final_status`: `answered` → Prepare Discord Answer, `failed` → **Prepare Discord Generation Failure** (new), anything else → Prepare Discord Refusal.
-- **Prepare Discord Generation Failure** posts `generation_failure_text` from the core result and stamps `response_status`. **Finalize Posted Transaction** runs as today.
-- **Core, `Build Gemini Result`** calls the classifier instead of the inline status checks and adds `refusal_class` (`context` / `safety` / `generation_failure`) plus `generation_failure_text` to its output.
+- **Prepare Discord Generation Failure** posts `generation_failure_text` from the core result. **Finalize Posted Transaction** runs as today.
+- **Core, `Build Gemini Result`** calls the classifier, adds the §3.3 fields, `refusal_class` (`context` / `safety` / `generation_failure`) and `generation_failure_text`.
 
-## 6. Recording
+## 5. Where the full record lives
 
 No new transaction columns are needed:
 
 - `rag_transactions.final_status = 'failed'` (exists)
-- `rag_transactions.failure_reason` and `refusal_reason` = the specific `gemini_*` code (both columns exist; today only `refusal_reason` is filled)
-- `rag_transactions.generation_metadata` (JSONB, exists) gets `{ gemini_status_code, gemini_error_code, gemini_error_status, gemini_error_message, gemini_block_reason, gemini_finish_reason, gemini_retry_count, refusal_class }`. The message is truncated to 300 characters and never contains the API key: the key is sent in a header, and the code also scrubs `key=` patterns.
-- The Phoenix Gemini checkpoint gets the same fields, so failed spans can be filtered by reason.
+- `rag_transactions.failure_reason` and `refusal_reason` hold the reason from §3.2 (both exist)
+- `rag_transactions.generation_metadata` (JSONB, exists) holds every §3.3 field, including `gemini_raw_response`
+- the Phoenix Gemini checkpoint carries the same fields, minus the raw body, so failed spans can be filtered by reason and code
+- the n8n execution keeps the full HTTP exchange, as it already does
 
-## 7. Alerting to `#bot-ops`
+## 6. Alerting to `#bot-ops`
 
-**Reuse the existing outbox.** No second delivery path.
+### 6.1 Message format
 
-- Failures are queued into `rag_incremental_operator_alerts` (its `attempt_id` foreign key is nullable). The existing **RAG Incremental Operator Alerts - Phase 9C.5** workflow already delivers that queue to `#bot-ops` every 5 minutes through `INCREMENTAL_ALERT_WEBHOOK_URL`. It already retries failed deliveries, and since #86 it fails loudly when the URL is unset.
-- **New core node: `Queue Gemini Failure Alert`** (Postgres, `onError: continueRegularOutput`, so alerting can never block or delay the user's reply). It runs when `generation_failed` and `severity` is set.
-- **Deduplication, so an outage doesn't flood the channel:** `dedupe_key = 'gemini:' || reason || ':' || <10-minute bucket>`. On conflict, the queued row's `alert_payload.count` goes up and `last_seen_at` is updated (`ON CONFLICT (dedupe_key) DO UPDATE`). A 30-minute outage gives at most about 3 messages per reason, each with a count.
-- **Formatter:** `Prepare Alert Delivery` branches on `alert_code` prefix. For `gemini_*` it posts, for example: `[CRITICAL] Gemini generation failed: gemini_credits_depleted ×4 (402 payment_required) since 14:02 UTC — add credits in AI Studio → Billing`. The action hint comes from the §4 tables. Nightly-ingestion alerts are formatted exactly as today.
-- **Severity:** `critical` and `warning` both go to `#bot-ops`, prefixed so they're easy to tell apart. `docs/Alerting.md` already names Gemini unavailable as critical.
-- **Latency:** up to 5 minutes from failure to message, from the outbox poll. That's acceptable for v1. See open question 2.
+One short line per alert, with a pointer to the full record. Never the whole Google body:
 
-## 8. Credit balance
+```
+[CRITICAL] Gemini generation failed ×3 since 14:02 UTC — 429 RESOURCE_EXHAUSTED: "You exceeded your current quota…" · txn 8f3a… · n8n exec 61234
+```
 
-**There's no API for it.** Google's billing docs say balance management is done only in AI Studio's Billing tab, and that the API "will only serve requests if you have a positive Prepay credit balance." So the bot can't read the balance. Instead:
+- **Severity, then reason.** Known reasons use a readable label (`credits depleted`, `rate limited`…), and the generic bucket reads "generation failed".
+- **Count and first-seen time** come from deduplication (§6.2).
+- **Status and code**, then **the first ~150 characters of the message**. For 200 failures, the block or finish reason (`200 blocked: SAFETY`, `200 stopped: MAX_TOKENS`).
+- **The action hint** from §3.2, for known reasons only.
+- **The transaction id and n8n execution id** of the most recent occurrence. Look up the full response in `rag_transactions.generation_metadata` by the transaction id, or open the execution in n8n.
 
-1. **Hard signal:** `402 gemini_credits_depleted` is a critical alert that says exactly what to do. The same goes for 429 spend-cap cases.
-2. **Early warning, without a balance API:** a daily `info` line in `#bot-ops` with yesterday's Gemini usage (calls, failures by reason, prompt/output/thinking tokens and an estimated cost). Token counts come from `usageMetadata`, which is already captured per call, and the price comes from one config constant. It's an estimate of spend, not of balance.
+### 6.2 Delivery and deduplication
+
+This reuses the existing outbox. No new webhook, no migration:
+
+1. When a call fails, a new core node, **Queue Gemini Failure Alert**, adds a row to `rag_incremental_operator_alerts`, the queue the nightly-ingestion alerts already use (its `attempt_id` foreign key is nullable). The node uses `onError: continueRegularOutput`, so alerting can never block or delay the user's reply.
+2. **Dedupe key** = reason + 10-minute window, for example `gemini:gemini_rate_limited:2026-12-19T14:00`. Within that window, a repeat failure updates the queued row (`ON CONFLICT (dedupe_key) DO UPDATE`): it increments `count` and refreshes the latest transaction and execution ids, instead of adding a row.
+3. The existing **RAG Incremental Operator Alerts - Phase 9C.5** workflow checks the queue every 5 minutes. It posts to `#bot-ops` through `INCREMENTAL_ALERT_WEBHOOK_URL`, as it does today, and since #86 it fails loudly if that URL is unset. Its formatter, `Prepare Alert Delivery`, gets a branch for `gemini_*` codes that builds the §6.1 line. Nightly-ingestion alerts are formatted exactly as before.
+
+A 30-minute outage produces about 3 messages per reason, not one per user question. Alerts arrive up to about 5 minutes after the failure, because of the polling interval.
+
+## 7. Credit balance
+
+**There's no API for it.** Google's billing docs say the prepay balance is managed only in AI Studio's Billing tab, and that the API "will only serve requests if you have a positive Prepay credit balance." So the bot can't read the balance. Instead:
+
+1. **Hard signal:** `gemini_credits_depleted` (402) is a critical alert with the action hint. Spend caps show up as `gemini_rate_limited`, and the message says which.
+2. **Early warning, without a balance API (can be a follow-up PR):** a daily `info` line in `#bot-ops` with yesterday's Gemini calls, failures by reason, tokens and estimated cost. Tokens come from `usageMetadata`, which is already captured, and the price comes from one config constant. It's an estimate of spend, not of balance.
 3. **Operator setting (one-time, manual):** turn on auto-reload in AI Studio, or set a spend cap with a margin, and note the choice in the operator runbook.
 
-## 9. Testing
+## 8. Testing
 
-- **Unit:** `scripts/test-gemini-failure-classification.js`. One fixture per row in §4.1 and §4.2, both error-body shapes, plus:
-  - deliberately unknown inputs (HTTP 418, `finishReason: "SOMETHING_NEW"`), which must classify as `gemini_unknown_*`
-  - a body containing `key=AIza…`, which must be scrubbed
-- **Workflow:** extend the existing workflow tests so they check that intake routes `final_status = failed` to the new branch, and that the alert insert uses the dedupe key.
+- **Unit:** `scripts/test-gemini-failure-classification.js`, with fixtures for:
+  - success, and success that fails the output contract
+  - each well-known failure (402, 429 with and without `retryDelay`, 401, 403, 404, 500, 503, 408, timeout, no response)
+  - the generic bucket: HTTP 418, a blocked prompt, `finishReason: "MAX_TOKENS"`, `finishReason: "SOMETHING_NEW"` and empty candidates. Each must be `gemini_generation_failed` with its raw values captured
+  - both error-body formats
+  - key scrubbing
+  - the alert line, including the 150-character excerpt and the Discord length limit
+- **Workflow:** extend the existing workflow tests to check that intake sends `final_status = failed` to the new branch, and that the alert insert uses the dedupe key.
 - **Live (production, safe):** a manual run of the core with a deliberately wrong model name in `gemini_url`, which gives a real 404. Expected:
   - the GENERATION FAILURE string in the test channel
-  - a `rag_transactions` row with `failure_reason = gemini_model_not_found`
-  - one `#bot-ops` message, and a second run within 10 minutes increments the count instead of posting again
-- **Regression:** the retrieval-only regression suite must be unchanged (this design touches only the generation path).
+  - a `rag_transactions` row with `failure_reason = gemini_model_not_found` and the raw response in `generation_metadata`
+  - one `#bot-ops` line, and a second run within 10 minutes turns it into `×2` instead of a new message
+- **Regression:** the retrieval-only suite must be unchanged (this design touches only the generation path).
 
-## 10. Implementation plan
+## 9. Implementation plan
 
-1. Classifier module plus unit tests. The code is shared by building it into the n8n node, following the `scripts/build-passive-llm-gate.js` pattern.
-2. Core workflow: classifier, bounded retry, explicit timeout, new output fields, `Queue Gemini Failure Alert` node.
-3. Intake workflow: three-way `Post Answer?` and the Prepare Discord Generation Failure node.
-4. Alert workflow: `gemini_*` formatter, plus the daily usage line (can follow in a second PR).
-5. Contract doc §3.2 and `docs/Alerting.md` updated. Operator runbook gets the credit and auto-reload steps.
-6. Deploy: `npm run n8n:push` for core, intake and alerts, then the live test in §9.
+1. Classifier module plus unit tests, built into the n8n node, following the `scripts/build-passive-llm-gate.js` pattern.
+2. Core workflow: classifier, single retry for transient failures, 60 s timeout, new output fields, the **Queue Gemini Failure Alert** node.
+3. Intake workflow: three-way `Post Answer?` and the **Prepare Discord Generation Failure** node.
+4. Alert workflow: the `gemini_*` branch in the formatter.
+5. Docs: contract §3.2 (third class), `docs/Alerting.md`, and the operator runbook (credits, auto-reload, how to look up a transaction from an alert).
+6. Deploy: `npm run n8n:push` for core, intake and alerts, then the live test in §8.
 
-No database migration is needed for items 1–3. The upsert works on the existing `dedupe_key UNIQUE`.
+The daily usage line in §7 can follow in a separate PR.
 
-## 11. Open questions for review
+## 10. Open questions for review
 
 1. **The user string.** Is the proposed wording right? Should it suggest asking the community, as the CONTEXT string does?
 2. **Alert latency.** Is a delay of up to 5 minutes fine for critical Gemini alerts, or should critical ones post directly as well as being queued?
-3. **Table naming.** Reusing `rag_incremental_operator_alerts` and `INCREMENTAL_ALERT_WEBHOOK_URL` avoids a migration and a second webhook, but the names become misleading. Rename later in a separate PR?
+3. **Table naming.** Reusing `rag_incremental_operator_alerts` and `INCREMENTAL_ALERT_WEBHOOK_URL` avoids a migration, but the names become misleading. Rename later in a separate PR?
 4. **429 retry on active calls.** One retry adds up to about 10 s to a 15–35 s answer. Keep it, or fail fast?
-5. **Warnings.** Should warning-severity reasons (prompt blocked, truncated, integrity) alert per event, or only appear in the daily summary?
+5. **Warnings.** `gemini_output_integrity_failed` is the only warning. Should it alert per window like the others, or only appear in the daily summary?
 
 ## Out of scope
 
 The other Phase 1 items: stripping the bot mention from the query, cleaning up the lease table and the thinking-budget cap. Also out of scope: passive measurement (Phase 2) and any change to retrieval, reranking or the CONTEXT and SAFETY classes.
+
+---
+
+## Appendix A — Google's documented codes (reference for reading alerts)
+
+Not used as logic. Use this to interpret the code and message in a `gemini_generation_failed` alert. Sources, read 2026-12-19 (the old `ai.google.dev` URLs now redirect to `aistudio.google.com`):
+- [API errors](https://aistudio.google.com/docs/api-errors): status table and error body. Documented for the Interactions API
+- [Troubleshooting](https://aistudio.google.com/docs/troubleshooting): retry guidance and 403 cases
+- [generateContent reference](https://aistudio.google.com/api-reference/generate-content): `FinishReason` and `BlockReason`
+- [Rate limits](https://aistudio.google.com/docs/rate-limits)
+- [Billing](https://aistudio.google.com/docs/billing)
+
+Google's rule for anything unlisted: "Any error code not listed above falls back to the `snake_case` version of the HTTP status."
+
+### A.1 HTTP errors
+
+| HTTP | Code(s) | Meaning | Google's guidance |
+|---|---|---|---|
+| 400 | `invalid_request`, `parameter_unknown` | Malformed request or unknown parameter | Fix the request; don't retry |
+| 400 | `failed_precondition` | A prerequisite isn't met, such as billing disabled | Check billing |
+| 401 | `authentication` | API key missing, invalid or expired | Check the key |
+| 402 | `payment_required` | Prepay credit balance is depleted | Add credits; don't retry |
+| 403 | `permission_denied` | Key lacks permission, or project restricted, needs verification or has a billing issue; also a key reported as leaked | Check the project and key |
+| 404 | `not_found`, `model_not_found` | Resource or model not found | Check the model name |
+| 409 | `already_exists`, `aborted` | Conflict or concurrency failure | Retry at a higher level |
+| 416 | `out_of_range` | Parameter outside the valid range | Fix the request |
+| 429 | `rate_limit_exceeded`, `too_many_requests` | Per-minute or per-second request or token limit | Back off and retry |
+| 429 | `quota_exceeded` | Daily quota exceeded | Wait for the reset (midnight Pacific) or raise the quota |
+| 429 | `RESOURCE_EXHAUSTED` (older format) | Rate limit, quota, or the rolling 10-minute spend cap | Check the message |
+| 499 | `cancelled` | The client cancelled the request | — |
+| 500 | `api_error` | Unexpected server error | Retry |
+| 501 | `unimplemented` | Feature not supported | Fix the request |
+| 503 | `service_unavailable` | Overloaded or down | Back off and retry |
+| 504 | `deadline_exceeded` | Didn't finish within the deadline | Retry |
+
+Google's retry rule: "Only retry on transient errors (like `429`, `408`, or `5xx`). Do not retry on client errors (like `400`, `402`, or `403`)." A monthly tier spend cap pauses the service until the 1st of the month, and the status code for that case isn't documented.
+
+### A.2 Blocked prompt (HTTP 200, no candidates)
+
+`promptFeedback.blockReason`: `SAFETY`, `BLOCKLIST`, `PROHIBITED_CONTENT`, `IMAGE_SAFETY`, `OTHER`, `BLOCK_REASON_UNSPECIFIED`. Google says no candidates are returned "only if there was something wrong with the prompt."
+
+### A.3 Stop reasons (HTTP 200)
+
+`candidates[0].finishReason`:
+- `STOP`: normal finish (success)
+- `MAX_TOKENS`: hit `maxOutputTokens`. Our 5,000 limit includes thinking tokens
+- `SAFETY`, `RECITATION`, `BLOCKLIST`, `PROHIBITED_CONTENT`, `SPII`, `LANGUAGE`: output blocked
+- `PUP_LIMITED_DISABLED`: account limited for policy violations. Escalate to Gil
+- `OTHER`, `MALFORMED_RESPONSE`, `MISSING_THOUGHT_SIGNATURE`, `FINISH_REASON_UNSPECIFIED`: unknown or malformed
+- `MALFORMED_FUNCTION_CALL`, `UNEXPECTED_TOOL_CALL`, `TOO_MANY_TOOL_CALLS`, `IMAGE_*`, `NO_IMAGE`, `ESCALATION`, `CONTINUATION`: shouldn't occur (we send no tools or images). If seen, the API changed under us
