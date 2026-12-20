@@ -38,29 +38,13 @@ Two checks, both required:
 - **HTTP status 200**
 - **a valid answer:** the response passes the existing output contract checks (the JSON contract parses with the required fields, and no drafting text leaked)
 
-The block reason and finish reason are **recorded, not checked**. They don't need to be checked:
+Nothing else is checked. A blocked prompt, or a cut-off or filtered response, has no valid answer, so it fails the second check on its own. Google's block and stop reasons are saved with the other raw fields (§3.3) to help a person read an alert. They never decide success or failure.
 
-- **A blocked prompt** comes back as HTTP 200 with no candidates, so there's no answer text and the contract check fails. Checking `blockReason` separately would be redundant.
-- **A truncated or filtered answer** (`MAX_TOKENS`, `SAFETY`…) can't produce valid JSON under `responseMimeType: application/json`, so the contract check fails here too.
-- **New stop reasons Google adds later** can't break success detection, which is the same reasoning as §3's generic bucket.
-
-If a valid answer ever arrives with a finish reason other than `STOP`, it's accepted and counted in the daily summary (§7). That combination hasn't been seen since the output-integrity checks shipped.
+Over Jul–Dec 2026 in production, every response that passed the contract check was a good answer, and every broken output failed it.
 
 The citation guard and model-refusal handling after that are unchanged. Those are CONTEXT refusals, not failures.
 
-**Evidence from production** (`rag_transactions`, Jul 21 – Dec 19, 2026):
-
-| Outcome | Finish reason | Calls |
-|---|---|---|
-| answered | `STOP` | 222 |
-| refused by the model (CONTEXT, post decision, uncited) | `STOP` | 806 |
-| failed, output integrity | `MAX_TOKENS` 4, `STOP` 2 | 6 |
-| answered | `MAX_TOKENS` | 1: Sept 11, before the integrity checks (#64) existed. It was a truncated answer with leaked drafting text, and today's contract check rejects it |
-| failed, `gemini_api_failed` | none (no response body to read) | **180, all Nov 5–26** |
-
-- Every valid answer finished with `STOP`, and every non-`STOP` output was broken. The contract check alone separates them correctly.
-- No blocked prompts have been seen.
-- The 180 failures over three weeks are the outage this design exists to surface. Nobody was alerted, and because the status code wasn't saved, we can't tell now which error it was.
+**Why this matters:** between Nov 5 and Nov 26, 180 Gemini calls failed in production and nobody was alerted. The status code wasn't saved, so we can't tell now which error it was.
 
 ### 3.2 Well-known failures
 
@@ -71,7 +55,7 @@ The citation guard and model-refusal handling after that are unchanged. Those ar
 | `gemini_auth_failed` | HTTP 401, 403 | no | critical | Key invalid, revoked or project restricted. Check `GEMINI_API_KEY` |
 | `gemini_model_not_found` | HTTP 404 | no | critical | Model name retired or wrong. Fix `gemini_url` |
 | `gemini_unavailable` | HTTP 5xx, 408, timeout, no response | once, after 3 s | critical | Gemini down or slow. Usually self-heals |
-| `gemini_output_integrity_failed` | 200 + `STOP`, but the output contract fails | no | warning | Existing check, unchanged |
+| `gemini_output_integrity_failed` | 200, answer text present, but the output contract fails | no | warning | Existing check, unchanged |
 | **`gemini_generation_failed`** | **anything else**: other statuses, blocked prompts, other stop reasons, no candidates | no | critical | Read the code and message. Appendix A explains them |
 
 Retries apply only to the two transient classes, at most once, and only for active calls. Passive and regression runs never retry. The HTTP node gets an explicit 60 s timeout, so a hung call becomes `gemini_unavailable` instead of holding the execution lease.
@@ -271,7 +255,7 @@ Google's retry rule: "Only retry on transient errors (like `429`, `408`, or `5xx
 ### A.3 Stop reasons (HTTP 200)
 
 `candidates[0].finishReason`:
-- `STOP`: normal finish (success)
+- `STOP`: normal finish
 - `MAX_TOKENS`: hit `maxOutputTokens`. Our 5,000 limit includes thinking tokens
 - `SAFETY`, `RECITATION`, `BLOCKLIST`, `PROHIBITED_CONTENT`, `SPII`, `LANGUAGE`: output blocked
 - `PUP_LIMITED_DISABLED`: account limited for policy violations. Escalate to Gil
