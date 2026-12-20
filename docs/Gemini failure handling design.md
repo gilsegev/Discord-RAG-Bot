@@ -33,14 +33,34 @@ New Google codes need no code change: they land in the generic bucket with their
 
 ### 3.1 Success
 
-All of these must hold:
+Two checks, both required:
 
-- HTTP status 200
-- `promptFeedback.blockReason` absent
-- at least one candidate, with `finishReason = STOP`
-- the response passes the existing output contract checks (valid JSON contract, no leaked drafting text)
+- **HTTP status 200**
+- **a valid answer:** the response passes the existing output contract checks (the JSON contract parses with the required fields, and no drafting text leaked)
+
+The block reason and finish reason are **recorded, not checked**. They don't need to be checked:
+
+- **A blocked prompt** comes back as HTTP 200 with no candidates, so there's no answer text and the contract check fails. Checking `blockReason` separately would be redundant.
+- **A truncated or filtered answer** (`MAX_TOKENS`, `SAFETY`…) can't produce valid JSON under `responseMimeType: application/json`, so the contract check fails here too.
+- **New stop reasons Google adds later** can't break success detection, which is the same reasoning as §3's generic bucket.
+
+If a valid answer ever arrives with a finish reason other than `STOP`, it's accepted and counted in the daily summary (§7). That combination hasn't been seen since the output-integrity checks shipped.
 
 The citation guard and model-refusal handling after that are unchanged. Those are CONTEXT refusals, not failures.
+
+**Evidence from production** (`rag_transactions`, Jul 21 – Dec 19, 2026):
+
+| Outcome | Finish reason | Calls |
+|---|---|---|
+| answered | `STOP` | 222 |
+| refused by the model (CONTEXT, post decision, uncited) | `STOP` | 806 |
+| failed, output integrity | `MAX_TOKENS` 4, `STOP` 2 | 6 |
+| answered | `MAX_TOKENS` | 1: Sept 11, before the integrity checks (#64) existed. It was a truncated answer with leaked drafting text, and today's contract check rejects it |
+| failed, `gemini_api_failed` | none (no response body to read) | **180, all Nov 5–26** |
+
+- Every valid answer finished with `STOP`, and every non-`STOP` output was broken. The contract check alone separates them correctly.
+- No blocked prompts have been seen.
+- The 180 failures over three weeks are the outage this design exists to surface. Nobody was alerted, and because the status code wasn't saved, we can't tell now which error it was.
 
 ### 3.2 Well-known failures
 
