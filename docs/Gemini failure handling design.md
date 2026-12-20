@@ -4,6 +4,12 @@
 
 Related: `docs/Launch readiness.md` (Phase 1), `docs/retrieval-context-prompt-contracts.md` §3.2 (refusal contract), `docs/Alerting.md` (routing and severities), `docs/Phase 9C.5 operator runbook.md` (alert outbox).
 
+> **Note for the launch plan owner.** While scoping this design, two pieces were split out and added to the **Deferred (post-launch)** section of `docs/Launch readiness.md`:
+> - **Aggregate repeated alerts:** count repeats of the same alert within 5–10 minutes instead of posting each one. This applies to every alert type.
+> - **Retry transient Gemini failures:** 429, 5xx and timeouts.
+>
+> Neither gates beta. Both are non-MVP improvements. They're on your list so you can decide when, or whether, to take them on, including before other work if you prefer. Gil is happy to pick either of them up himself.
+
 ## 1. Goal
 
 When the Gemini call fails, the bot must:
