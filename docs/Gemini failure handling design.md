@@ -26,7 +26,7 @@ Passive posting (Phase 2/3) must not be turned on until this is live.
 We don't mirror Google's full list of error codes in our logic. Google adds codes and stop reasons over time, and the docs say unlisted errors fall back to a generic name. Instead:
 
 1. **Success** is defined strictly (§3.1). Anything else is a failure.
-2. **A short list of well-known failures** (§3.2) gets a name, because each needs a *different action* or retry behaviour.
+2. **A short list of well-known failures** (§3.2) gets a name, because each needs a *different action* from the operator.
 3. **Everything else** is `gemini_generation_failed`. It's handled exactly like a known failure (the user is told, an alert is raised), and Google's response is saved in full so a person can read what happened.
 
 New Google codes need no code change: they land in the generic bucket with their raw values attached. Appendix A keeps Google's full list as a **reference for whoever reads an alert**, not as logic.
@@ -48,17 +48,19 @@ The citation guard and model-refusal handling after that are unchanged. Those ar
 
 ### 3.2 Well-known failures
 
-| Reason | Matches | Retry (active calls) | Severity | Alert's action hint |
-|---|---|---|---|---|
-| `gemini_credits_depleted` | HTTP 402 | no | critical | Add credits in AI Studio → Billing |
-| `gemini_rate_limited` | HTTP 429 | once, after `retryDelay` (≤10 s) or 3 s | critical | Rate limit, quota or spend cap. Message says which |
-| `gemini_auth_failed` | HTTP 401, 403 | no | critical | Key invalid, revoked or project restricted. Check `GEMINI_API_KEY` |
-| `gemini_model_not_found` | HTTP 404 | no | critical | Model name retired or wrong. Fix `gemini_url` |
-| `gemini_unavailable` | HTTP 5xx, 408, timeout, no response | once, after 3 s | critical | Gemini down or slow. Usually self-heals |
-| `gemini_output_integrity_failed` | 200, answer text present, but the output contract fails | no | warning | Existing check, unchanged |
-| **`gemini_generation_failed`** | **anything else**: other statuses, blocked prompts, other stop reasons, no candidates | no | critical | Read the code and message. Appendix A explains them |
+| Reason | Matches | Severity | Alert's action hint |
+|---|---|---|---|
+| `gemini_credits_depleted` | HTTP 402 | critical | Add credits in AI Studio → Billing |
+| `gemini_rate_limited` | HTTP 429 | critical | Rate limit, quota or spend cap. Message says which |
+| `gemini_auth_failed` | HTTP 401, 403 | critical | Key invalid, revoked or project restricted. Check `GEMINI_API_KEY` |
+| `gemini_model_not_found` | HTTP 404 | critical | Model name retired or wrong. Fix `gemini_url` |
+| `gemini_unavailable` | HTTP 5xx, 408, timeout, no response | critical | Gemini down or slow. Usually self-heals |
+| `gemini_output_integrity_failed` | 200, answer text present, but the output contract fails | warning | Existing check, unchanged |
+| **`gemini_generation_failed`** | **anything else**: other statuses, blocked prompts, other stop reasons, no candidates | critical | Read the code and message. Appendix A explains them |
 
-Retries apply only to the two transient classes, at most once, and only for active calls. Passive and regression runs never retry. The HTTP node gets an explicit 60 s timeout, so a hung call becomes `gemini_unavailable` instead of holding the execution lease.
+**No retries.** Every failure is final on the first attempt, as it is today: classify it, tell the user, alert. Retrying transient failures (429, 5xx, timeouts) is a separate improvement, deferred in `docs/Launch readiness.md`. The alerts from this work will show how often those failures happen, which tells us whether retries are worth it.
+
+The HTTP node gets an explicit 60 s timeout, so a hung call becomes `gemini_unavailable` instead of holding the execution lease.
 
 ### 3.3 What is captured for every failure
 
@@ -72,7 +74,6 @@ Gemini errors are structured, so the same few fields are captured every time:
 | `gemini_block_reason` | `promptFeedback.blockReason` (200 responses) | `SAFETY` |
 | `gemini_finish_reason` | `candidates[0].finishReason` (200 responses) | `MAX_TOKENS` |
 | `gemini_raw_response` | the whole body, including `error.details`, up to 8 KB | — |
-| `gemini_retry_count` | 0 or 1 | `1` |
 
 The classifier reads both error-body formats Google uses: the newer one (`{"error":{"code":"quota_exceeded","message":…}}`) and the older one (`{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":…,"details":[…]}}`). It keys on the HTTP status first.
 
@@ -150,7 +151,7 @@ A 30-minute outage produces about 3 messages per reason, not one per user questi
 
 - **Unit:** `scripts/test-gemini-failure-classification.js`, with fixtures for:
   - success, and success that fails the output contract
-  - each well-known failure (402, 429 with and without `retryDelay`, 401, 403, 404, 500, 503, 408, timeout, no response)
+  - each well-known failure (402, 429, 401, 403, 404, 500, 503, 408, timeout, no response)
   - the generic bucket: HTTP 418, a blocked prompt, `finishReason: "MAX_TOKENS"`, `finishReason: "SOMETHING_NEW"` and empty candidates. Each must be `gemini_generation_failed` with its raw values captured
   - both error-body formats
   - key scrubbing
@@ -167,10 +168,10 @@ Unit tests prove the classifier. The drills prove the **whole mechanism** agains
 
 | # | Drill | `fault_injection` | What Gemini actually does | Expected reason | Path it proves |
 |---|---|---|---|---|---|
-| D1 | Wrong model | `{"model": "gemini-does-not-exist"}` | Real 404 | `gemini_model_not_found` | Named failure, no retry |
+| D1 | Wrong model | `{"model": "gemini-does-not-exist"}` | Real 404 | `gemini_model_not_found` | Named failure with its action hint |
 | D2 | Bad API key | `{"api_key": "invalid-drill-key"}` | Real rejection (Google has returned 400 `API_KEY_INVALID` or 401 for this; either is accepted) | `gemini_auth_failed` (401) or `gemini_generation_failed` (400) | Auth handling, or the generic bucket with Google's message verbatim |
 | D3 | Mangled request | `{"body_patch": {"generationConfig": {"temperature": "not-a-number"}}}` | Real 400 `INVALID_ARGUMENT` | `gemini_generation_failed` | Generic bucket: verbatim code and message in the alert, full body on the transaction |
-| D4 | Unreachable | `{"url": "https://10.255.255.1/"}` with a 5 s timeout | No response | `gemini_unavailable` | Transport failure, the single retry (`gemini_retry_count = 1`), timeout handling |
+| D4 | Unreachable | `{"url": "https://10.255.255.1/"}` with a 5 s timeout | No response | `gemini_unavailable` | Transport failure and timeout handling |
 | D5 | Passive failure | D1's fault, sent as `trigger_source = discord_passive` in the test channel | Real 404 | `gemini_model_not_found` | Passive stays silent in Discord but still records and alerts |
 | D6 | Recovery | No fault, a known-good question | Normal answer | success | Nothing sticky is left behind; the normal path still answers with citations |
 
@@ -191,7 +192,7 @@ Unit tests prove the classifier. The drills prove the **whole mechanism** agains
 ## 9. Implementation plan
 
 1. Classifier module plus unit tests, built into the n8n node, following the `scripts/build-passive-llm-gate.js` pattern.
-2. Core workflow: classifier, single retry for transient failures, 60 s timeout, new output fields, the **Queue Gemini Failure Alert** node, and the guarded `fault_injection` hook (§8.1), with a unit test that Discord-triggered calls ignore it.
+2. Core workflow: classifier, 60 s timeout, new output fields, the **Queue Gemini Failure Alert** node, and the guarded `fault_injection` hook (§8.1), with a unit test that Discord-triggered calls ignore it.
 3. Intake workflow: three-way `Post Answer?` and the **Prepare Discord Generation Failure** node.
 4. Alert workflow: the `gemini_*` branch in the formatter.
 5. Docs: contract §3.2 (third class), `docs/Alerting.md`, and the operator runbook (credits, auto-reload, how to look up a transaction from an alert, how to run the drills).
@@ -205,12 +206,11 @@ The daily usage line in §7 can follow in a separate PR.
 1. **The user string.** Is the proposed wording right? Should it suggest asking the community, as the CONTEXT string does?
 2. **Alert latency.** Is a delay of up to 5 minutes fine for critical Gemini alerts, or should critical ones post directly as well as being queued?
 3. **Table naming.** Reusing `rag_incremental_operator_alerts` and `INCREMENTAL_ALERT_WEBHOOK_URL` avoids a migration, but the names become misleading. Rename later in a separate PR?
-4. **429 retry on active calls.** One retry adds up to about 10 s to a 15–35 s answer. Keep it, or fail fast?
-5. **Warnings.** `gemini_output_integrity_failed` is the only warning. Should it alert per window like the others, or only appear in the daily summary?
+4. **Warnings.** `gemini_output_integrity_failed` is the only warning. Should it alert per window like the others, or only appear in the daily summary?
 
 ## Out of scope
 
-The other Phase 1 items: stripping the bot mention from the query, cleaning up the lease table and the thinking-budget cap. Also out of scope: passive measurement (Phase 2) and any change to retrieval, reranking or the CONTEXT and SAFETY classes.
+The other Phase 1 items: stripping the bot mention from the query, cleaning up the lease table and the thinking-budget cap. Also out of scope: retrying transient Gemini failures (deferred in `docs/Launch readiness.md`), passive measurement (Phase 2), and any change to retrieval, reranking or the CONTEXT and SAFETY classes.
 
 ---
 

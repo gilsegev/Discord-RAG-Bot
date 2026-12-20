@@ -52,6 +52,7 @@ The non-question filter exists but runs shadow-only (never posts). Gemini decide
 ## Deferred (post-launch)
 
 - [ ] **Referrals** — build from PR #77's deterministic lookup-table design. Test: a known opted-in user is found; an unknown user returns nothing unrelated.
+- [ ] **Retry transient Gemini failures** (429 rate limit, 5xx, timeouts) — today a failed Gemini call is final on the first attempt. Decide from the Phase 1 failure alerts whether retries are worth it, then weigh the extra latency on user answers (a retry can add ~10 s to a 15–35 s answer), quota spent during rate limits, and the execution lease. Split out of the Phase 1 Gemini failure-handling design (`docs/Gemini failure handling design.md`).
 
 ---
 
