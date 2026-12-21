@@ -33,6 +33,17 @@ assert.deepStrictEqual(destinations(controller, 'Execution Requested?', 1), ['Fi
 assert.match(node(runner, 'Verify Ready Attempt').parameters.query, /manual_execute/);
 assert(node(runner, 'Scheduled Run Webhook'));
 assert.match(node(controller, 'Call Proven Scheduled Runner').parameters.url, /scheduled-run-phase-9c5/);
+// The controller waits for the whole scheduled run (6-7 min in Dec 2026). Without an explicit
+// timeout n8n aborts at 300000 ms, which left every attempt from Dec 15 stuck in 'dispatched'
+// with no outcome alert. A timeout must instead reach Finish Scheduled Attempt as a failure.
+const runnerCall = node(controller, 'Call Proven Scheduled Runner');
+assert(runnerCall.parameters.options.timeout >= 30 * 60 * 1000, 'runner call needs a timeout well above a 6-7 min run');
+assert.strictEqual(runnerCall.onError, 'continueRegularOutput');
+assert.deepStrictEqual(destinations(controller, 'Call Proven Scheduled Runner'), ['Finish Scheduled Attempt']);
+const finishQuery = node(controller, 'Finish Scheduled Attempt').parameters.query;
+assert.doesNotMatch(finishQuery, /\$json\.body\.\w/, 'Finish must not read $json.body fields directly: there is no body after a timeout');
+assert.match(finishQuery, /controller_error/);
+assert.match(finishQuery, /ELSE 'failed' END/);
 assert.match(node(controller, 'Queue Attempt Outcome Alert').parameters.query, /incremental_run_/);
 assert.deepStrictEqual(destinations(controller, 'Finish Unsafe Plan Attempt'), ['Queue Unsafe Plan Alert']);
 assert(!JSON.stringify(controller).includes('collections/tpm_unite_history/points'));
