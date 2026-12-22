@@ -156,6 +156,21 @@ After either path, check each workflow:
 3. The workflow is active and the new version is the published one. Saving alone
    may not publish it.
 
+### Regression before and after
+
+Run the 48-case regression twice before the deploy and twice after it, on the serving
+collection, with Discord posting off:
+
+| Run | Request | Must match before and after |
+|---|---|---|
+| Retrieval | `{"mode":"retrieval_only"}` | Same outcome and same selected chunks for every case |
+| Full answer | `{"mode":"full_answer","allow_discord_post":false}` | No `workflow_failure`. Every case that changes between answered and refused is read by a person |
+
+The nightly regression is retrieval-only and never calls Gemini, so it cannot show whether
+this change affected answers. Gemini's wording varies between runs, so compare
+outcomes, not text. Generated answers are in `rag_transactions.generated_answer`,
+joined on `rag_regression_results.transaction_id`. Keep clear of the nightly run at 03:00 UTC.
+
 ### Run the failure drills
 
 The drills send real requests to production. D1 to D4 each post a message in the
