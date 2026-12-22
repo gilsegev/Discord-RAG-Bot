@@ -4,6 +4,7 @@
     "n8n:list": "node scripts/n8n-sync.js list",
     "n8n:pull": "node scripts/n8n-sync.js pull",
     "n8n:push": "node scripts/n8n-sync.js push",
+    "drill:gemini": "node scripts/run-gemini-failure-drills.js",
     "test:phase9c1": "node scripts/test-phase9c1-capture.js",
     "test:phase9c3": "python -m unittest ingestion.test_incremental_planner && node scripts/test-phase9c3-planner.js",
     "test:phase9c35": "python -m unittest ingestion.test_incremental_planner && node scripts/test-phase9c3-planner.js && node scripts/test-phase9c35-workflows.js",

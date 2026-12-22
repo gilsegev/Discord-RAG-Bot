@@ -41,7 +41,7 @@ These are starting values. Tune them after real traffic.
 | Alert | Threshold |
 |---|---|
 | Qdrant unavailable | Any failed Qdrant call for an active request |
-| Gemini unavailable | Any failed Gemini call for an active request |
+| Gemini failure | Any failed Gemini call, active or passive (see [Gemini Failure Alerts](#gemini-failure-alerts)) |
 | Discord dispatch failed | Any failed response send after answer generation |
 | Postgres write failure | Any failed transaction or feedback write |
 | Missed refusal | Any confirmed case where weak/no context produced an answer |
@@ -73,6 +73,25 @@ Action:
 Action:
 - include in weekly digest
 - review feedback correlation workflow
+
+## Gemini Failure Alerts
+Each failed Gemini call queues one alert in `rag_incremental_operator_alerts`. The operator-alerts workflow checks that queue every 5 minutes and posts to `#bot-ops`. Passive calls alert too, even though they post nothing to the member.
+
+| Alert code | Cause | Severity | Alerted |
+|---|---|---|---|
+| `gemini_credits_depleted` | HTTP 402 | critical | yes |
+| `gemini_rate_limited` | HTTP 429: rate limit, quota or spend cap | critical | yes |
+| `gemini_auth_failed` | HTTP 401 or 403 | critical | yes |
+| `gemini_model_not_found` | HTTP 404 | critical | yes |
+| `gemini_unavailable` | HTTP 5xx or 408, timeout, no response | critical | yes |
+| `gemini_generation_failed` | Any other failure, including a blocked prompt or an empty answer | critical | yes |
+| `gemini_output_integrity_failed` | Gemini answered, but the output was malformed | warning | **no** |
+
+Also not alerted: CONTEXT and SAFETY refusals, and passive messages that Gemini decides not to answer. Those are normal outcomes.
+
+Malformed answers are recorded in `rag_transactions` and will be counted in a daily summary, which is not built yet. Repeated alerts are not grouped, so an outage posts one line per failed call. Alerts from a test drill start with `[DRILL D1]` (or D2 to D5).
+
+Design: `Gemini failure handling design.md`. What to do with an alert: `Phase 9C.5 operator runbook.md`.
 
 ## Refusal And Quality Alerts
 Refusal failures are high priority because the previous bot failed by answering beyond retrieved context.
