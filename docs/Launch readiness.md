@@ -27,9 +27,9 @@
 
 ## Phase 1 — Production hardening (the "I'll know when it breaks" gate)
 
-> The first three items are covered by the Gemini failure-handling work: `docs/Gemini failure handling design.md` (approved in PR #90, implementation in progress). They get ticked after the live drills pass in production. Retrying transient failures is approved and comes next.
+> The first three items are covered by the Gemini failure-handling work: `docs/Gemini failure handling design.md` (approved in PR #90, PR #92). Live in production since Dec 23, 2026, and all five failure drills passed. Still open: surfacing the credit balance, and the DRI confirming the alert channel. Retrying transient failures is approved and comes next.
 
-- [ ] **Split generation-failure from no-context** (highest value). A Gemini/API failure must post a *different* user message than a real no-context refusal, and set its own `refusal_reason`. → extends my PR #40 taxonomy with a `generation_failure` class (alongside CONTEXT / SAFETY). This is what makes the next item possible.
+- [x] **Split generation-failure from no-context** (highest value). A Gemini/API failure must post a *different* user message than a real no-context refusal, and set its own `refusal_reason`. → extends my PR #40 taxonomy with a `generation_failure` class (alongside CONTEXT / SAFETY). This is what makes the next item possible.
 - [ ] **Alert on Gemini failures** + surface the credit balance. 
 - [ ] **Get alerts routed to me** — `INCREMENTAL_ALERT_WEBHOOK_URL` (nightly ingestion) + the new Gemini alert → a channel I actively watch.
 - [ ] **Strip the bot mention token** (`<@…>`) from the search query before embedding — noise on every active call.

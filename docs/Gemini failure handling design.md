@@ -1,6 +1,6 @@
 # Gemini Failure Handling — Design
 
-**Status:** Approved (PR #90), implementation in progress · **Scope:** Launch readiness Phase 1, items 1–3 · **Approver:** CtrlAltDeliver (DRI)
+**Status:** Approved (PR #90), implemented (PR #92), live since Dec 23, 2026 · **Scope:** Launch readiness Phase 1, items 1–3 · **Approver:** CtrlAltDeliver (DRI)
 
 Related: `docs/Launch readiness.md` (Phase 1), `docs/retrieval-context-prompt-contracts.md` §3.2 (refusal contract), `docs/Alerting.md` (routing and severities), `docs/Phase 9C.5 operator runbook.md` (alert outbox).
 
