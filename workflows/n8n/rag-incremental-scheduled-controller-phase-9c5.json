@@ -404,7 +404,8 @@
               "neverError": true,
               "responseFormat": "json"
             }
-          }
+          },
+          "timeout": 3600000
         }
       },
       "id": "p9c5-call-proven-scheduled-runner",
@@ -414,12 +415,14 @@
       "position": [
         1880,
         0
-      ]
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "Waits for the whole scheduled run (6-7 min in Dec 2026). Explicit 60 min timeout: the n8n default is 300000 ms, which aborted every controller from Dec 15 2026 and left attempts stuck in 'dispatched' with no outcome alert. continueRegularOutput lets a timeout or dropped connection reach Finish Scheduled Attempt, which records the attempt as failed and queues a critical alert."
     },
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT (rag_finish_incremental_schedule_attempt(\n  '{{ $items(\"Normalize Schedule Request\")[0].json.attempt_id }}',\n  CASE WHEN {{ Number($json.statusCode || 0) }} BETWEEN 200 AND 299 AND '{{ String($json.body.status || \"\").replace(/'/g,\"''\") }}'='completed' THEN 'completed' ELSE 'failed' END,\n  NULLIF('{{ String($json.body.incremental_run_id || \"\").replace(/'/g,\"''\") }}',''),\n  {{ $json.body.qdrant_mutations === true ? 'true' : 'false' }},\n  '{{ JSON.stringify($json.body || {}).replace(/'/g,\"''\") }}'::jsonb\n)).*;"
+        "query": "SELECT (rag_finish_incremental_schedule_attempt(\n  '{{ $items(\"Normalize Schedule Request\")[0].json.attempt_id }}',\n  CASE WHEN {{ Number($json.statusCode || 0) }} BETWEEN 200 AND 299 AND '{{ String(($json.body || {}).status || \"\").replace(/'/g,\"''\") }}'='completed' THEN 'completed' ELSE 'failed' END,\n  NULLIF('{{ String(($json.body || {}).incremental_run_id || \"\").replace(/'/g,\"''\") }}',''),\n  {{ ($json.body || {}).qdrant_mutations === true ? 'true' : 'false' }},\n  '{{ JSON.stringify($json.body || { controller_error: String(($json.error && $json.error.message) || $json.error || 'no response from scheduled run') }).replace(/'/g,\"''\") }}'::jsonb\n)).*;"
       },
       "id": "p9c5-finish-scheduled-attempt",
       "name": "Finish Scheduled Attempt",

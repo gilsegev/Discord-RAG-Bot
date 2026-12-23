@@ -50,13 +50,13 @@ return [{json:{attempt_id:attemptId,collection_name:String(raw.collection_name||
   '{{ $items("Normalize Schedule Request")[0].json.attempt_id }}','dispatched',NULL,false,
   jsonb_build_object('controller_execution_id','{{ $execution.id }}')
 )).*;`),
-  http('Call Proven Scheduled Runner', 'http://127.0.0.1:5678/webhook/rag-incremental-scheduled-run-phase-9c5', "={{ { attempt_id: $items('Normalize Schedule Request')[0].json.attempt_id, plan_id: $items('Build Shadow Validated Plan')[0].json.body.plan_id, collection_name: $items('Normalize Schedule Request')[0].json.collection_name } }}"),
+  (runner => { runner.parameters.options.timeout = 3600000; runner.onError = 'continueRegularOutput'; runner.notes = "Waits for the whole scheduled run (6-7 min in Dec 2026). Explicit 60 min timeout: the n8n default is 300000 ms, which aborted every controller from Dec 15 2026 and left attempts stuck in 'dispatched' with no outcome alert. continueRegularOutput lets a timeout or dropped connection reach Finish Scheduled Attempt, which records the attempt as failed and queues a critical alert."; return runner; })(http('Call Proven Scheduled Runner', 'http://127.0.0.1:5678/webhook/rag-incremental-scheduled-run-phase-9c5', "={{ { attempt_id: $items('Normalize Schedule Request')[0].json.attempt_id, plan_id: $items('Build Shadow Validated Plan')[0].json.body.plan_id, collection_name: $items('Normalize Schedule Request')[0].json.collection_name } }}")),
   pg('Finish Scheduled Attempt', `SELECT (rag_finish_incremental_schedule_attempt(
   '{{ $items("Normalize Schedule Request")[0].json.attempt_id }}',
-  CASE WHEN {{ Number($json.statusCode || 0) }} BETWEEN 200 AND 299 AND '{{ String($json.body.status || "").replace(/'/g,"''") }}'='completed' THEN 'completed' ELSE 'failed' END,
-  NULLIF('{{ String($json.body.incremental_run_id || "").replace(/'/g,"''") }}',''),
-  {{ $json.body.qdrant_mutations === true ? 'true' : 'false' }},
-  '{{ JSON.stringify($json.body || {}).replace(/'/g,"''") }}'::jsonb
+  CASE WHEN {{ Number($json.statusCode || 0) }} BETWEEN 200 AND 299 AND '{{ String(($json.body || {}).status || "").replace(/'/g,"''") }}'='completed' THEN 'completed' ELSE 'failed' END,
+  NULLIF('{{ String(($json.body || {}).incremental_run_id || "").replace(/'/g,"''") }}',''),
+  {{ ($json.body || {}).qdrant_mutations === true ? 'true' : 'false' }},
+  '{{ JSON.stringify($json.body || { controller_error: String(($json.error && $json.error.message) || $json.error || 'no response from scheduled run') }).replace(/'/g,"''") }}'::jsonb
 )).*;`),
   pg('Queue Attempt Outcome Alert', `SELECT (rag_queue_incremental_alert(
   '{{ $json.attempt_id }}',CASE WHEN '{{ $json.decision }}'='completed' THEN 'info' ELSE 'critical' END,

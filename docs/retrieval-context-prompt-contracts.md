@@ -274,6 +274,10 @@ RULES — follow exactly, in priority order:
    close with:
    "This reflects past TPM Unite discussions — the community may have
    more recent or personal context to add."
+   When every selected chunk is dated and old (`old_only`), this rule is
+   replaced with: "Do not write a closing caveat or note about the
+   discussions; the system appends one after your answer." The system's
+   old-evidence note carries the same invitation (section 3.4.1).
 
 7. SAFETY: Do not surface personal identifying information from the
    context even if present. Do not answer questions that require
@@ -420,7 +424,7 @@ Two separate score signals apply at different pipeline stages:
 | `0 < reranker_score < 2` for all top 5 chunks | CrossEncoder score | 2 (weak signal) | Add "Note: retrieved context may not be a strong match for this question." before the answer |
 | All selected chunks dated and older than 12 months | Date metadata | 365 days | System appends the deterministic temporal note (3.4.1) |
 | `span_days > 365` on retrieved chunks | Payload field | — | Add "Note: this conversation spans a wide time range — context may reflect different community views over time." |
-| Subjective/evolving topic | Content signal | — | Add nuance caveat (Rule 6) |
+| Subjective/evolving topic | Content signal | — | Add nuance caveat (Rule 6), except for `old_only` evidence, where the system note carries it (3.4.1) |
 
 #### 3.4.1 Temporal note contract (issue #61)
 
@@ -430,7 +434,7 @@ The model never writes the year. Temporal notes come only from the dates of the 
 
    | `recency_class` | Meaning | Temporal note appended |
    |---|---|---|
-   | `old_only` | Every selected chunk is dated and old | `Note: this reflects TPM Unite discussions from {min_year} - the community may have more recent context.` (or `{min_year} to {max_year}` when they differ) |
+   | `old_only` | Every selected chunk is dated and old | `Note: This reflects past TPM Unite discussions from {min_year} - the community may have more recent or personal context to add.` (or `{min_year} to {max_year}` when they differ) |
    | `recent_only` | Every selected chunk is dated and within 365 days | None, unless the question asks for the latest/current state (as-of note below) |
    | `mixed` | Dated, some old and some recent | None (neutral: no single-period claim), unless the question asks for the latest/current state (as-of note below) |
    | `partially_dated` | At least one selected chunk has no date | None (can't prove all evidence is old, and the newest date is unknown) |
@@ -444,7 +448,7 @@ The model never writes the year. Temporal notes come only from the dates of the 
 
 3. **Append.** For a cited, non-refusal answer, `temporal_caveat_text` is appended after the body. The body is trimmed to leave room, so the note survives Discord's length limit. `temporal_caveat_appended` records whether it was added.
 
-   **No double invitation.** The old-evidence note ends with "- the community may have more recent context", which repeats the Rule 6 nuance caveat ("...more recent or personal context to add."). When the posted body still ends with that nuance caveat, the note is appended without its tail: `Note: this reflects TPM Unite discussions from {years}.` The model's text is not edited. If truncation cuts the nuance caveat off, the full note is used. `temporal_caveat_shortened` records when this happens. As-of notes have no such tail and are never shortened.
+   **One closing line for old evidence.** The old-evidence note merges the Rule 6 nuance caveat with the years, so an old-only answer ends with a single line: `Note: This reflects past TPM Unite discussions from {years} - the community may have more recent or personal context to add.` To keep the model from writing its own copy of that sentence, Rule 6 is withheld from the prompt for `old_only` evidence (Assemble Context Contract already knows the recency class before generation). If the model writes the nuance caveat anyway, the note is appended as dates only, `Note: the discussions above are from {years}.`, so the invitation is not repeated. The model's text is not edited. If truncation cuts the model's caveat off, the full note is used. `temporal_caveat_shortened` records when the dates-only note is used. As-of notes are unchanged and never shortened. (This replaces the #88 behaviour, which still left two lines that both began "This reflects ... TPM Unite discussions".)
 
 Observability fields on the core result: `selected_evidence_date_range`, `temporal_caveat_text`, `temporal_caveat_kind`, `temporal_question_detected`, `model_temporal_note_detected`, `model_temporal_note_count`, `temporal_note_contradicted_evidence`, `temporal_caveat_appended`, `temporal_caveat_shortened`. The fixture tests are in `scripts/test-temporal-caveats.js`.
 

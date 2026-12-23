@@ -81,7 +81,7 @@ function generate(contextState, finalAnswer) {
   return result[0].json;
 }
 
-const OLD_NOTE_PATTERN = /Note: this reflects TPM Unite discussions from/;
+const OLD_NOTE_PATTERN = /Note: This reflects past TPM Unite discussions from/;
 
 // Prompt no longer asks Gemini to write a dated note.
 const promptCheck = assemble([chunk('c1', '2023-02-01T00:00:00Z', '2023-02-03T00:00:00Z')]);
@@ -105,6 +105,7 @@ const recent = assemble([
 assert.strictEqual(recent.selected_evidence_date_range.recency_class, 'recent_only');
 assert.strictEqual(recent.temporal_caveat_text, '');
 assert.strictEqual(recent.temporal_honesty_required, false);
+assert(recent.prompt.includes('6. NUANCE CAVEAT: For subjective, evolving, or role-specific topics, close with:'), 'recent-only prompt keeps Rule 6');
 const recentClean = generate(recent, `Members describe a four-round loop (#tpm-interview-resources, ${recentYear}-01-15).`);
 assert(!OLD_NOTE_PATTERN.test(recentClean.discord_response_text), 'recent-only answer must not get an old-discussion note');
 assert.strictEqual(recentClean.temporal_caveat_appended, false);
@@ -127,7 +128,14 @@ const old = assemble([
 assert.strictEqual(old.selected_evidence_date_range.recency_class, 'old_only');
 assert.strictEqual(old.selected_evidence_date_range.min_year, 2022);
 assert.strictEqual(old.selected_evidence_date_range.max_year, 2023);
-assert.strictEqual(old.temporal_caveat_text, 'Note: this reflects TPM Unite discussions from 2022 to 2023 - the community may have more recent context.');
+assert.strictEqual(old.temporal_caveat_text, 'Note: This reflects past TPM Unite discussions from 2022 to 2023 - the community may have more recent or personal context to add.');
+// Rule 6 is withheld from the prompt when the system appends the merged old-evidence
+// note, so the model does not write its own copy of the same sentence.
+const RULE6_STANDARD = '6. NUANCE CAVEAT: For subjective, evolving, or role-specific topics, close with:';
+const RULE6_WITHHELD = '6. NUANCE CAVEAT: Do not write a closing caveat or note about the discussions; the system appends one after your answer.';
+assert(old.prompt.includes(RULE6_WITHHELD), 'old-only prompt withholds Rule 6');
+assert(!old.prompt.includes(RULE6_STANDARD), 'old-only prompt must not ask for the nuance caveat');
+assert(old.prompt.indexOf(RULE6_WITHHELD) < old.prompt.indexOf('7. SAFETY'), 'rule numbering stays in order');
 const oldBody = 'Members describe a four-round loop (#tpm-interview-resources, 2023-03-01).';
 const oldAnswer = generate(old, oldBody);
 assert.strictEqual(oldAnswer.discord_response_text, oldBody + '\n\n' + old.temporal_caveat_text);
@@ -142,7 +150,7 @@ assert.strictEqual(oldWrongYear.model_temporal_note_detected, true);
 assert.strictEqual(oldWrongYear.temporal_note_contradicted_evidence, true);
 // Single-year old evidence.
 const oldSingle = assemble([chunk('c1', '2023-02-01T00:00:00Z', '2023-02-03T00:00:00Z')]);
-assert.strictEqual(oldSingle.temporal_caveat_text, 'Note: this reflects TPM Unite discussions from 2023 - the community may have more recent context.');
+assert.strictEqual(oldSingle.temporal_caveat_text, 'Note: This reflects past TPM Unite discussions from 2023 - the community may have more recent or personal context to add.');
 
 // 3. Production-derived mixed case: cited 2025 and 2026 material, model claimed 2023.
 const mixed = assemble([
@@ -207,7 +215,7 @@ assert(!asOfMixed.temporal_caveat_text.includes('2023'));
 // Old-only evidence for a "latest" question keeps the old-evidence note.
 const latestOld = assemble([chunk('c1', '2023-02-01T00:00:00Z', '2023-02-03T00:00:00Z')], latestQuestion);
 assert.strictEqual(latestOld.temporal_caveat_kind, 'old_evidence');
-assert.strictEqual(latestOld.temporal_caveat_text, 'Note: this reflects TPM Unite discussions from 2023 - the community may have more recent context.');
+assert.strictEqual(latestOld.temporal_caveat_text, 'Note: This reflects past TPM Unite discussions from 2023 - the community may have more recent or personal context to add.');
 // Partially dated evidence: newest date unknown, so no as-of claim.
 const latestPartial = assemble([chunk('c1', daysAgo(20), daysAgo(10)), chunk('c2', null, null)], latestQuestion);
 assert.strictEqual(latestPartial.temporal_caveat_kind, null);
@@ -249,11 +257,18 @@ const longAnswer = generate(old, longBody);
 assert(longAnswer.discord_response_text.endsWith(old.temporal_caveat_text));
 assert(longAnswer.discord_response_text.length <= 1900);
 
-// Old-evidence note drops its "community may have more recent context" tail when the
-// answer already closes with the Rule 6 nuance caveat (Dec 14 2026 live answer showed both).
+// The merged note (Dec 21 2026): one closing line with the years and the Rule 6
+// invitation, instead of the model's caveat plus a separate dated note. Expected
+// output for the Amazon interview-loop question, word for word.
+const merged = generate(old, oldBody);
+assert(merged.discord_response_text.endsWith('\n\nNote: This reflects past TPM Unite discussions from 2022 to 2023 - the community may have more recent or personal context to add.'));
+assert.strictEqual((merged.discord_response_text.match(/This reflects past TPM Unite discussions/g) || []).length, 1, 'the sentence appears once');
+assert.strictEqual(merged.temporal_caveat_shortened, false);
+// Fallback: if the model writes the nuance caveat anyway, the system note shrinks to the
+// dates only, so the invitation is not repeated. The model's text is still not edited.
 const nuanceAnswer = `${oldBody}\n\n${nuance}`;
 const deduped = generate(old, nuanceAnswer);
-const shortOldNote = 'Note: this reflects TPM Unite discussions from 2022 to 2023.';
+const shortOldNote = 'Note: the discussions above are from 2022 to 2023.';
 assert.strictEqual(deduped.discord_response_text, `${nuanceAnswer}\n\n${shortOldNote}`);
 assert.strictEqual(deduped.temporal_caveat_appended, true);
 assert.strictEqual(deduped.temporal_caveat_shortened, true);
@@ -269,7 +284,7 @@ assert(asOfNuance.discord_response_text.endsWith(asOfRecent.temporal_caveat_text
 assert.strictEqual(asOfNuance.temporal_caveat_shortened, false);
 // If truncation cuts the nuance caveat off, the full note comes back so the invitation isn't lost.
 const longNuance = generate(old, longBody + '\n\n' + nuance);
-assert(!/more recent or personal context/.test(longNuance.discord_response_text));
+assert.strictEqual((longNuance.discord_response_text.match(/more recent or personal context/g) || []).length, 1, 'only the full note carries the invitation');
 assert(longNuance.discord_response_text.endsWith(old.temporal_caveat_text));
 assert.strictEqual(longNuance.temporal_caveat_shortened, false);
 assert(longNuance.discord_response_text.length <= 1900);
