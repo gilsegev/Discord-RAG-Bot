@@ -52,7 +52,7 @@ For passive messages, the existing final Gemini request receives the original me
 - If intent is unclear, context cannot support a useful answer, or the answer would need private contact information, return `should_post=false` and an empty answer.
 - Community-resource questions are valid requests; safety limits what can be said, not whether Gemini examines them.
 - Out of scope for passive posting: resume feedback; referrals (asking, offering, or how to get one); and asks to be connected with a person, including mock interview partners. These return `should_post=false` with a `decision_reason` starting `out_of_scope:`. The main ask decides: an interview-experience question stays in scope when it also invites a DM. Active calls are unaffected.
-- A Discord reply is judged with the message it replies to. It can post only when it asks a general question past discussions could answer for anyone, not when it answers the other member or asks about something only they know.
+- **The bot never steps into an exchange between members.** Intake ignores every passive reply to another member before retrieval or Gemini, with reason `reply_to_member`. A reply whose original message was never captured counts as a reply to someone else. Only a member replying to their own message continues, and it is judged together with that message. Members can still mention the bot in a reply.
 - `final_answer` is a Discord-ready, grounded, cited answer only when `should_post=true`; otherwise it is empty.
 - `decision_reason` is short diagnostic text, not user-facing output.
 
@@ -62,7 +62,7 @@ For passive traffic with no usable retrieval context, Gemini still makes the int
 
 ### Reply context
 
-Intake looks up the replied-to message in `rag_discord_messages` in the same statement that captures the event, and passes `is_reply`, `reply_parent_content`, and `reply_parent_same_author` to the shared core. The core adds the original to the passive prompt, JSON-quoted, capped at 1,000 characters, and marked as neither evidence nor instruction. If it was never captured (for example, a bot message or an ineligible channel), the prompt says it is unavailable. Forwards also carry a Discord reference but are not treated as replies. Replies are not blocked outright: 4 of the 17 correct posts in the labelled review were replies.
+Intake looks up the replied-to message in `rag_discord_messages` in the same statement that captures the event, and passes `is_reply`, `reply_parent_content`, and `reply_parent_same_author` to the shared core. The core adds the original to the passive prompt, JSON-quoted, capped at 1,000 characters, and marked as neither evidence nor instruction. If it was never captured (for example, a bot message or an ineligible channel), the prompt says it is unavailable. Forwards also carry a Discord reference but are not treated as replies. With the `reply_to_member` rule, only replies to the member's own message reach this prompt. In the labelled review that rule would have removed 12 of 39 wrong posts and 4 of 17 right ones. People who talk back and forth without using Discord's reply feature are not covered by it and depend on Gemini's decision.
 
 `passive_gate_policy_version` is `passive-llm-post-v2` from this change, so shadow decisions before and after it can be compared.
 

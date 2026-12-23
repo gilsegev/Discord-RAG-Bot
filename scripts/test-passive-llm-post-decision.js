@@ -26,6 +26,21 @@ assert.strictEqual(route('hello', { author_is_bot: true }).routing_reason, 'non_
 assert.strictEqual(route(' ').routing_reason, 'empty_content');
 assert.strictEqual(route('hello', { passive_excluded_channel_ids: ['general'] }).routing_reason, 'excluded_channel');
 
+// Hard rule: no unprompted answer on a reply to another member, decided before Gemini.
+const memberReply = route('What did they ask you?', { is_reply: true, message_type: 'reply', reply_parent_same_author: false });
+assert.strictEqual(memberReply.routing_reason, 'reply_to_member');
+assert.strictEqual(memberReply.route_type, 'ignored');
+assert.strictEqual(memberReply.should_run_rag, false);
+// Fails closed when the original or its author is unknown.
+assert.strictEqual(route('Any tips?', { is_reply: true }).routing_reason, 'reply_to_member');
+assert.strictEqual(route('Any tips?', { message_type: 'reply' }).routing_reason, 'reply_to_member');
+// Replying to yourself, a normal message, or mentioning the bot in a reply still works.
+assert.strictEqual(route('Any tips?', { is_reply: true, reply_parent_same_author: true }).route_type, 'passive_candidate');
+assert.strictEqual(route('Any tips?', { message_type: 'default' }).route_type, 'passive_candidate');
+const mentionReply = route('Any tips?', { is_reply: true, message_type: 'reply', is_direct_mention: true });
+assert.strictEqual(mentionReply.route_type, 'active_call');
+assert.strictEqual(mentionReply.should_run_rag, true);
+
 function geminiResult(payload, state = {}) {
   return vm.runInNewContext(`(function(){${resultCode}})()`, {
     $json: { statusCode: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify(payload) }] } }] } },

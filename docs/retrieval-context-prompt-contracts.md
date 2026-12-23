@@ -382,8 +382,9 @@ string. Passive generation uses the same Gemini call but requires exactly
 an unsolicited answer is appropriate before drafting it; statements and
 unclear intent return `should_post=false` and an empty answer. Resume feedback,
 referrals, and asks to be connected with a person are out of scope for passive
-posting. A Discord reply is judged with the message it replies to, which is
-context for the decision and never evidence for the answer. See
+posting. Replies to another member never reach Gemini (`reply_to_member`). A reply
+to the member's own message is judged with that message, which is context for the
+decision and never evidence for the answer. See
 `docs/Passive intent gate design.md`. A passive answer can post only when the
 validated decision is `should_post=true` with `intent=request`, context is
 usable, and the existing citation and output-integrity guards pass. Passive
