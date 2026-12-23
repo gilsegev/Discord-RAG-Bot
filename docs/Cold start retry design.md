@@ -82,9 +82,9 @@ End to end in production, with real services:
 
 Post in `#bot-ops` before check 2 starts and again when testing ends:
 
-> 🧪 **Planned test starting.** We're restarting the reranker and embedder to test the fix for #93. Bot answers may be up to a minute slower until we post that we're done. This test shouldn't trigger any alerts, so treat any alert you see as real.
+> **Planned test starting.** We're restarting the reranker and embedder to test the fix for #93. Bot answers may be up to a minute slower until we post that we're done. This test shouldn't trigger any alerts, so treat any alert you see as real.
 
-> ✅ **Planned test finished.** The reranker and embedder are back to normal. Result: (pass or fail, in one line).
+> **Planned test finished.** The reranker and embedder are back to normal. Result: (pass or fail, in one line).
 
 If testing stops early or something breaks, say so in the channel straight away.
 
