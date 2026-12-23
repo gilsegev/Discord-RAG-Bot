@@ -69,7 +69,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const state = $items('Initialize Runtime State')[0].json;\nreturn [{ json: { ...state, embedding_started_ms: Date.now() } }];"
+        "jsCode": "const state = $items('Initialize Runtime State')[0].json;\n// The bot's own tags (user, then managed role) say who the message is for, not what it asks.\n// Left in, they distort the embedding and the reranker scores. Tags for anyone else are kept.\n// This runs after the Stage 0 safety gate on purpose: the gate must see the original message.\nconst BOT_TAGS = /<@!?1528849980465479861>|<@&1528895238100484251>/g;\nfunction removeBotTags(value) {\n  if (value.search(BOT_TAGS) === -1) return value;\n  const cleaned = value.replace(BOT_TAGS, ' ').replace(/\\s+/g, ' ').replace(/ ([,.;:!?])/g, '$1').replace(/^[\\s,.;:!?-]+/, '').trim();\n  // A message that is only a tag has no question to search for, so it is left as it is.\n  return /[\\p{L}\\p{N}]/u.test(cleaned) ? cleaned : value;\n}\nconst PREFIX = 'search_query: ';\nconst cleanQuestion = state.trigger_source === 'discord_passive' ? {} : {\n  user_query: removeBotTags(String(state.user_query || '')),\n  normalized_query: PREFIX + removeBotTags(String(state.normalized_query || '').replace(/^search_query:\\s*/i, '')),\n};\nreturn [{ json: { ...state, ...cleanQuestion, embedding_started_ms: Date.now() } }];"
       },
       "id": "49963ba7-3822-4518-a1fc-ee9fbf5eb653",
       "name": "Prepare Embedding Request",
