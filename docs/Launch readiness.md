@@ -32,7 +32,7 @@
 - [x] **Split generation-failure from no-context** (highest value). A Gemini/API failure must post a *different* user message than a real no-context refusal, and set its own `refusal_reason`. → extends my PR #40 taxonomy with a `generation_failure` class (alongside CONTEXT / SAFETY). This is what makes the next item possible.
 - [ ] **Alert on Gemini failures** + surface the credit balance. 
 - [ ] **Get alerts routed to me** — `INCREMENTAL_ALERT_WEBHOOK_URL` (nightly ingestion) + the new Gemini alert → a channel I actively watch.
-- [ ] **Strip the bot mention token** (`<@…>`) from the search query before embedding — noise on every active call.
+- [x] **Strip the bot mention token** (`<@…>`) from the search query before embedding — noise on every active call.
 - [ ] **Clean up the execution-lease table** (~9,999 rows since July). Cosmetic, not answer-affecting.
 - [ ] *(Optional, measure first)* cap Gemini's thinking-token budget to cut latency — regression-check before shipping; cold-start first-question latency is ~30–35s, warm ~15–20s.
 

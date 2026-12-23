@@ -227,7 +227,7 @@ References:
 Description:
 Prepares the user query for retrieval.
 What it does:
-- cleans bot mentions
+- removes the bot's own user and role tags from active calls before search (`Prepare Embedding Request`, after the Stage 0 safety gate, which ignores them itself); tags for other members stay
 - preserves the user question
 - applies the Nomic `search_query:` prefix
 - extracts optional channel/date/thread filters if present
