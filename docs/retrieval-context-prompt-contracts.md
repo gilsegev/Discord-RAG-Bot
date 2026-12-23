@@ -300,6 +300,14 @@ The bot has **three refusal classes**: CONTEXT, SAFETY and GENERATION FAILURE. E
 I don't have enough TPM Unite specific context to answer this confidently, try rephrasing or ask the community directly.
 ```
 
+When the member asked the bot to open a document, link or pinned post, the CONTEXT refusal uses this string instead, with the same `refusal_reason` values. Exact single-line string:
+
+```
+I can't open documents, links or pinned posts. I can only search past TPM Unite discussions, so try asking about the topic itself.
+```
+
+`Prepare Embedding Request` detects the request and leaves it out of the search when something else was asked too. `Return RAG Core Result` then applies the wording: an answer starts with "I can't open documents, links or pinned posts, but here's what members have shared:", and a CONTEXT refusal is replaced by the string above. SAFETY and GENERATION FAILURE messages are never changed, and neither are passive calls. Gemini still uses the standard CONTEXT string.
+
 **SAFETY refusal** — the request itself asks for personal, contact, or identity-linked information. Exact single-line string:
 
 ```
