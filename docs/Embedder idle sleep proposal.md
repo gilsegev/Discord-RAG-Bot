@@ -2,6 +2,8 @@
 
 **Status:** Proposed · **Owner:** Gil · **Approver:** CtrlAltDeliver (DRI) · **Related:** #93 (reranker retries)
 
+> **Not a launch blocker.** This does not gate the MVP, the beta, or turning the bot on for the Discord community. It is a separate cost improvement that can be done later, if we choose to. The DRI decides whether and when.
+
 ## Summary
 
 Let the embedder sleep when nobody is using it, as the reranker already does, and wake both at the same moment.
@@ -111,4 +113,4 @@ End to end in production, with real services:
 
 ## Decision needed
 
-Approve building this, including the retry fix from #93 as its first step?
+Should we do this at all, and if so, now or after launch? If yes, the retry fix from #93 comes first.
