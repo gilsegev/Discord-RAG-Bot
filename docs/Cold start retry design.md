@@ -68,13 +68,27 @@ Prepare request -> Call service -> Got a usable reply? -- yes --> continue as to
 
 End to end in production, with real services:
 
-1. **Regression.** Run the 48 cases before and after. Outcomes and selected chunks must match.
-2. **Reranker asleep.** Confirm in Railway that it is sleeping, then ask a real question. Expect a normal answer. Repeat once.
-3. **Reranker restarted.** Restart it and ask a question straight away. Expect a normal answer.
-4. **Embedder restarted.** Same test. This validates the embedder before it is ever allowed to sleep.
-5. **Service unreachable.** Send one request with the reranker address pointing nowhere, then one for the embedder. Each must stop after about 45 seconds, finish cleanly and release its lease.
+| # | Check | How | Pass when |
+|---|---|---|---|
+| 1 | Normal answers haven't changed | Run the 48-case regression before and after | Outcomes and selected chunks match |
+| 2 | Reranker asleep | Confirm it is asleep in Railway, then @mention the bot on Discord | The person gets a normal answer |
+| 3 | Service unavailable for a while | Restart the reranker by hand and ask a question during the gap. Repeat for the embedder | Normal answer, with more than one try recorded |
+| 4 | Service never comes back | Send one request with a dead reranker address, then one with a dead embedder address | Stops after about 45 seconds, saves the failure and releases its lease |
 
-**Done when** all five pass. Turning on embedder sleep (#94) still needs its own check with the embedder really asleep.
+- **Check 3 proves the fix.** The old settings already got through a normal reranker wake-up in October. For the reranker, the gap must outlast the roughly 10 seconds that today's retries cover.
+- **The embedder does not sleep yet.** Restarting it by hand creates the same gap. Its real sleep test belongs to #94.
+
+### Tell the team first
+
+Post in `#bot-ops` before check 2 starts and again when testing ends:
+
+> 🧪 **Planned test starting.** We're restarting the reranker and embedder to test the fix for #93. Bot answers may be up to a minute slower until we post that we're done. This test shouldn't trigger any alerts, so treat any alert you see as real.
+
+> ✅ **Planned test finished.** The reranker and embedder are back to normal. Result: (pass or fail, in one line).
+
+If testing stops early or something breaks, say so in the channel straight away.
+
+**Done when** all four checks pass. Turning on embedder sleep (#94) still needs its own check with the embedder really asleep.
 
 **Roll back** by restoring the previous core workflow.
 
