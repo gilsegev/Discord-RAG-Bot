@@ -1,5 +1,4 @@
-// The bot's own @mention tag must not reach the search query, the reranker or Gemini,
-// and the Stage 0 safety gate must still see the original message.
+// The bot's own @mention tag must not reach the search query, the reranker or Gemini.
 const assert = require('assert');
 const fs = require('fs');
 const vm = require('vm');
@@ -49,12 +48,8 @@ check(USER_TAG, USER_TAG);
 check(`${ROLE_TAG} ?`, `${ROLE_TAG} ?`);
 check(`${USER_TAG} hello`, `${USER_TAG} hello`, 'discord_passive');
 
-// The safety gate runs before the tag is removed, so what it refuses does not change.
-const next = name => core.connections[name].main.flat().map(link => link.node);
-assert.deepStrictEqual(JSON.stringify(next('Apply Stage 0 Safety Gate')), JSON.stringify(['Safety Gate Passed?']));
-assert.ok(!/BOT_TAGS/.test(code('Apply Stage 0 Safety Gate')) && !/BOT_TAGS/.test(code('Initialize Runtime State')));
-const gate = text => vm.runInNewContext(`(function(){${code('Apply Stage 0 Safety Gate')}})()`, { $json: { trigger_source: 'discord_active', user_query: text } })[0].json;
-assert.strictEqual(gate(`${USER_TAG} is Alex job searching?`).safety_gate_status, 'refused');
+// The gate runs first and handles the bot's tag itself (scripts/test-safety-gate-general-questions.js).
+assert.ok(!/BOT_TAGS/.test(code('Initialize Runtime State')));
 
 // Everything after the search reads the cleaned text through this node.
 assert.match(code('Build Embedding Result'), /\$items\('Prepare Embedding Request'\)/);
