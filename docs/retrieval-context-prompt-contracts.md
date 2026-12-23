@@ -286,7 +286,7 @@ RULES — follow exactly, in priority order:
 
 ### 3.2 Refusal contract
 
-The bot has **two refusal classes**. Each has its own exact user-facing string and its own machine-readable `refusal_reason`. A refusal must always emit both.
+The bot has **three refusal classes**: CONTEXT, SAFETY and GENERATION FAILURE. Each has its own exact user-facing string and its own machine-readable `refusal_reason` values. A refusal must always emit both, except that a passive call never posts the string.
 
 #### 3.2.1 Refusal strings
 
@@ -302,7 +302,15 @@ I don't have enough TPM Unite specific context to answer this confidently, try r
 I can't share personal, contact, or identifying information about TPM Unite members. Try asking the community directly.
 ```
 
-**Implementation note:** Both must be single unbroken strings in the n8n node and LLM prompt. The evaluation rubric in `evaluation-and-feedback-scoring-design.md` checks each string exactly for its class. A newline in the middle of a string counts as a variation and fails the tone/refusal dimension. When rendering in Discord, a string may wrap visually — that is fine. The underlying string must have no embedded newline.
+**GENERATION FAILURE** — the answer could not be generated because of a system problem, not a gap in the corpus. Exact single-line string:
+
+```
+I could not generate an answer because of a technical problem. The admins have been notified.
+```
+
+The second sentence is sent only when an operator alert was actually queued. Otherwise the exact string is the first sentence alone: `I could not generate an answer because of a technical problem.` Never use the CONTEXT string for a generation failure.
+
+**Implementation note:** All of them must be single unbroken strings in the n8n node and LLM prompt. The evaluation rubric in `evaluation-and-feedback-scoring-design.md` checks each string exactly for its class. A newline in the middle of a string counts as a variation and fails the tone/refusal dimension. When rendering in Discord, a string may wrap visually — that is fine. The underlying string must have no embedded newline.
 
 **Why the SAFETY string does not name the corpus:** it describes what the bot *will not do*, never what the corpus *contains*. Saying "I can't share that member's email" would confirm the email exists — an existence disclosure that turns refusals into an oracle. The string above is identical whether or not the requested data is indexed.
 
@@ -316,6 +324,15 @@ Every refusal emits a machine-readable `refusal_reason`, stored on the transacti
 | `retrieval_score_below_threshold` | All Stage 1 results `< 0.55` | Stage 1 | CONTEXT |
 | `reranker_score_below_threshold` | All reranked chunks `<= 0` | Stage 2 | CONTEXT |
 | `context_insufficient_after_budget` | Fewer than 3 chunks survive budget trimming | Context assembly | CONTEXT |
+| `gemini_credits_depleted` | HTTP 402 | Generation | GENERATION FAILURE |
+| `gemini_rate_limited` | HTTP 429 | Generation | GENERATION FAILURE |
+| `gemini_auth_failed` | HTTP 401 or 403 | Generation | GENERATION FAILURE |
+| `gemini_model_not_found` | HTTP 404 | Generation | GENERATION FAILURE |
+| `gemini_unavailable` | HTTP 5xx or 408, a timeout, or no response | Generation | GENERATION FAILURE |
+| `gemini_output_integrity_failed` | HTTP 200 with answer text that fails section 3.2a | Generation | GENERATION FAILURE (first sentence only, not alerted) |
+| `gemini_generation_failed` | Any other failure, including HTTP 200 without answer text | Generation | GENERATION FAILURE |
+
+A generation failure is stored with `status = failed`, not `refused`, and the same value in `failure_reason` and `refusal_reason`. See `Gemini failure handling design.md`.
 
 **Gate precedence — the safety gate runs first, before retrieval:**
 
@@ -324,6 +341,7 @@ question
   -> [Stage 0: safety/PII intent gate]  --refuse--> SAFETY string + pii_or_safety_request
   -> retrieval -> rerank -> dedupe -> context assembly
                                         --refuse--> CONTEXT string + specific reason
+  -> Gemini generation                  --fail----> GENERATION FAILURE string + gemini_* reason
   -> answer
 ```
 
@@ -368,7 +386,9 @@ posting is currently disabled during shadow verification.
 The response builder ignores Gemini thought parts and rejects malformed output
 or recognized drafting scaffolding. A malformed response clears both persisted
 answer fields, sets `final_status` to `failed`, and records
-`gemini_output_integrity_failed`; no output writer may post it. A valid passive
+`gemini_output_integrity_failed`; no output writer may post the malformed text.
+An active asker gets the GENERATION FAILURE string (section 3.2.1), and a
+passive call stays silent. A valid passive
 non-request is instead recorded as `gemini_post_decision_rejected` with no
 Discord post.
 

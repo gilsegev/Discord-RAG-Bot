@@ -142,6 +142,39 @@ fs.writeFileSync('workflows/n8n/rag-incremental-scheduled-controller-phase-9c5.j
 fs.writeFileSync('workflows/n8n/rag-incremental-scheduled-run-phase-9c5.json', JSON.stringify(runner,null,2)+'\n');
 
 positionX = 8920; // Keep alert layout independent from earlier workflow node additions.
+// One line per failed Gemini call; the full record is on the transaction. String.raw keeps the regex escapes intact.
+const geminiAlertFormatter = String.raw`const GEMINI_ALERTS = {
+  gemini_credits_depleted: ['credits depleted', 'Add credits in AI Studio → Billing'],
+  gemini_rate_limited: ['rate limited', 'Rate limit, quota or spend cap. Message says which'],
+  gemini_auth_failed: ['auth failed', 'Key invalid, revoked or project restricted. Check GEMINI_API_KEY'],
+  gemini_model_not_found: ['model not found', 'Model name retired or wrong. Fix gemini_url'],
+  gemini_unavailable: ['unavailable', 'Gemini down or slow. Usually self-heals'],
+  gemini_generation_failed: ['generation failed', ''],
+};
+function formatGeminiAlert(a) {
+  const p = a.alert_payload || {};
+  // One line, no pings, bounded length (counted in code points so an emoji is never cut in half).
+  const clean = (value, max) => {
+    const chars = Array.from(String(value ?? '').replace(/\s+/g, ' ').trim().replace(/@/g, '@\u200b'));
+    return chars.length > max ? chars.slice(0, max).join('') + '…' : chars.join('');
+  };
+  const [label, hint] = GEMINI_ALERTS[a.alert_code] || [clean(String(a.alert_code).replace(/^gemini_/, '').replace(/_/g, ' '), 80), ''];
+  const status = Number(p.gemini_status_code || 0);
+  const code = clean(p.gemini_error_code, 80);
+  const block = clean(p.gemini_block_reason, 80);
+  const finish = clean(p.gemini_finish_reason, 80);
+  let detail;
+  if (status === 200) detail = block ? '200 blocked: ' + block : (finish && finish !== 'STOP' ? '200 stopped: ' + finish : '200 no answer');
+  else detail = (status === 0 ? 'no response' : String(status)) + (code ? ' ' + code : '');
+  const message = clean(p.gemini_error_message, 150);
+  if (message) detail += ': "' + message + '"';
+  const parts = ['[' + clean(a.severity, 20).toUpperCase() + '] Gemini ' + label + ' — ' + detail];
+  if (hint) parts.push(hint);
+  parts.push('txn ' + (clean(p.transaction_id, 80) || 'none'), 'n8n exec ' + (clean(p.core_execution_id, 80) || 'unknown'));
+  const drill = clean(p.fault_injection, 20);
+  return ((drill ? '[DRILL ' + drill + '] ' : '') + parts.join(' · ')).slice(0, 1900);
+}
+`;
 const alerts = { name: 'RAG Incremental Operator Alerts - Phase 9C.5', active: false, nodes: [], connections: {}, settings: { executionOrder: 'v1' }, staticData: null, meta: { templateCredsSetupCompleted: false }, pinData: {} };
 alerts.nodes.push(
   { parameters: { rule: { interval: [{ field: 'minutes', minutesInterval: 5 }] } }, id: 'p9c5-alert-schedule', name: 'Alert Outbox Schedule', type: 'n8n-nodes-base.scheduleTrigger', typeVersion: 1.2, position: [-800,-100] },
@@ -149,7 +182,7 @@ alerts.nodes.push(
   pg('Load Queued Incremental Alerts', `SELECT alert_id,attempt_id,severity,alert_code,alert_payload,created_at
 FROM rag_incremental_operator_alerts WHERE delivery_status='queued'
 ORDER BY CASE severity WHEN 'critical' THEN 1 WHEN 'warning' THEN 2 ELSE 3 END,created_at LIMIT 20;`),
-  code('Prepare Alert Delivery', `return $input.all().map(item=>{const a=item.json; const configured=Boolean(String($env.INCREMENTAL_ALERT_WEBHOOK_URL||'').trim()); const reasons=a.alert_payload?.reasons||[]; return {json:{...a,configured,alert_url:String($env.INCREMENTAL_ALERT_WEBHOOK_URL||''),content:'['+String(a.severity).toUpperCase()+'] Incremental ingestion '+a.alert_code+' (attempt '+a.attempt_id+')'+(reasons.length?' — '+reasons.join(', '):'')}};});`),
+  code('Prepare Alert Delivery', `${geminiAlertFormatter}return $input.all().map(item=>{const a=item.json; const configured=Boolean(String($env.INCREMENTAL_ALERT_WEBHOOK_URL||'').trim()); const reasons=a.alert_payload?.reasons||[]; return {json:{...a,configured,alert_url:String($env.INCREMENTAL_ALERT_WEBHOOK_URL||''),content:String(a.alert_code).startsWith('gemini_')?formatGeminiAlert(a):'['+String(a.severity).toUpperCase()+'] Incremental ingestion '+a.alert_code+' (attempt '+a.attempt_id+')'+(reasons.length?' — '+reasons.join(', '):'')}};});`),
   iff('Alert Destination Configured?', '={{ $json.configured }}'),
   { parameters: { method: 'POST', url: '={{ $json.alert_url }}', sendBody: true, specifyBody: 'json', jsonBody: '={{ { content: $json.content } }}', options: { response: { response: { fullResponse: true, neverError: true, responseFormat: 'json' } } } }, id: 'p9c5-send-alert', name: 'Send Operator Alert', type: 'n8n-nodes-base.httpRequest', typeVersion: 4.2, position: pos(-100) },
   pg('Record Alert Delivery', `UPDATE rag_incremental_operator_alerts SET
@@ -161,5 +194,5 @@ WHERE alert_id='{{ $("Prepare Alert Delivery").item.json.alert_id }}'::uuid RETU
   pg('Flag Missing Alert Destination', "UPDATE rag_incremental_operator_alerts SET last_error='destination_not_configured'\nWHERE alert_id='{{ $json.alert_id }}'::uuid AND delivery_status='queued' RETURNING alert_id,delivery_status,last_error;", 100),
   code('Fail Missing Alert Destination', "throw new Error('INCREMENTAL_ALERT_WEBHOOK_URL is not set: '+$input.all().length+' operator alert(s) are still queued and nobody has been told. Set the variable on the n8n service.');", 100),
 );
-connect(alerts,'Alert Outbox Schedule','Load Queued Incremental Alerts'); connect(alerts,'Manual Alert Check','Load Queued Incremental Alerts'); connect(alerts,'Load Queued Incremental Alerts','Prepare Alert Delivery'); connect(alerts,'Prepare Alert Delivery','Alert Destination Configured?'); connect(alerts,'Alert Destination Configured?','Send Operator Alert',0); connect(alerts,'Alert Destination Configured?','Flag Missing Alert Destination',1); connect(alerts,'Flag Missing Alert Destination','Fail Missing Alert Destination'); connect(alerts,'Send Operator Alert','Record Alert Delivery');
+connect(alerts,'Alert Outbox Schedule','Load Queued Incremental Alerts'); connect(alerts,'Manual Alert Check','Load Queued Incremental Alerts'); connect(alerts,'Load Queued Incremental Alerts','Prepare Alert Delivery'); connect(alerts,'Prepare Alert Delivery','Alert Destination Configured?'); connect(alerts,'Alert Destination Configured?','Send Operator Alert',0); connect(alerts,'Alert Destination Configured?','Flag Missing Alert Destination',1); connect(alerts,'Send Operator Alert','Record Alert Delivery'); connect(alerts,'Flag Missing Alert Destination','Fail Missing Alert Destination');
 fs.writeFileSync('workflows/n8n/rag-incremental-operator-alerts-phase-9c5.json', JSON.stringify(alerts,null,2)+'\n');

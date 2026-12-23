@@ -106,7 +106,7 @@ assert.strictEqual(finalDrafting.gemini_response_text, '');
 assert.strictEqual(finalDrafting.discord_response_text, '');
 
 const shouldPostExpression = shouldPostNode.parameters.conditions.conditions[0].leftValue;
-assert.strictEqual(shouldPostExpression, "={{ $json.allow_discord_post && !$json.output_integrity_failed && ($json.trigger_source !== 'discord_passive' || $json.should_post === true) }}");
+assert.strictEqual(shouldPostExpression, "={{ $json.allow_discord_post && ($json.trigger_source !== 'discord_passive' || $json.should_post === true) }}");
 const notPostedDrafting = buildNotPosted({
   ...finalDrafting,
   allow_discord_post: true,
@@ -127,8 +127,8 @@ const thoughtOnly = run(responseFor([
   { thought: true, text: 'Internal reasoning that must never become an answer.' },
 ]));
 assert.strictEqual(thoughtOnly.final_status, 'failed');
-assert.strictEqual(thoughtOnly.gemini_failure_reason, 'gemini_output_integrity_failed');
-assert.strictEqual(thoughtOnly.output_integrity_failed, true);
+assert.strictEqual(thoughtOnly.gemini_failure_reason, 'gemini_generation_failed');
+assert.strictEqual(thoughtOnly.output_integrity_failed, false);
 assert.strictEqual(thoughtOnly.gemini_response_text, '');
 assert.strictEqual(thoughtOnly.discord_response_text, '');
 

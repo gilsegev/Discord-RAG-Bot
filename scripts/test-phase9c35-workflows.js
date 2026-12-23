@@ -199,7 +199,8 @@ assert.match(releaseSql, /\brag_release_execution_lease\s*\(/);
 const resultTerminals = [
   ['Context Found?', 1],
   ['Gemini Allowed?', 1],
-  ['Send Phoenix Gemini Checkpoint', 0],
+  ['Gemini Failure Alert Needed?', 1],
+  ['Queue Gemini Failure Alert', 0],
   ['Safety Gate Passed?', 1],
 ];
 for (const [source, branch] of resultTerminals) {
@@ -208,6 +209,14 @@ for (const [source, branch] of resultTerminals) {
     ['Return RAG Core Result'],
     `${source} must preserve its existing result path`,
   );
+}
+
+for (const [source, target] of [
+  ['Send Phoenix Gemini Checkpoint', 'Gemini Failure Alert Needed?'],
+  ['Gemini Failure Alert Needed?', 'Prepare Gemini Failure Alert'],
+  ['Prepare Gemini Failure Alert', 'Queue Gemini Failure Alert'],
+]) {
+  assert.deepStrictEqual(destinations(core, source, 0), [target]);
 }
 
 const restored = runCodeNode(
