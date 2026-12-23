@@ -107,7 +107,8 @@ assert(!activePrompt.includes('PASSIVE POST DECISION'));
 assert(passivePrompt.includes('PASSIVE POST DECISION'));
 
 // Scope rules from the 2026-12-21 labelled review: passive only, active prompt unchanged.
-assert.match(passivePrompt, /0a\. OUT OF SCOPE:.*resume feedback.*referral.*connected with/);
+assert.match(passivePrompt, /0a\. OUT OF SCOPE:.*resume feedback.*referral.*connected with.*job openings/);
+assert.match(passivePrompt, /hiring freezes, hiring processes, timelines, or how to search for a job stay in scope/);
 assert.match(passivePrompt, /0b\. REPLIES:/);
 assert(!passivePrompt.includes('Referral and community-resource questions are valid requests'));
 assert(!activePrompt.includes('OUT OF SCOPE'));
