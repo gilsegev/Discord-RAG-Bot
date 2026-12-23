@@ -112,6 +112,8 @@ assert.match(passivePrompt, /0b\. REPLIES:/);
 assert(!passivePrompt.includes('Referral and community-resource questions are valid requests'));
 assert(!activePrompt.includes('OUT OF SCOPE'));
 assert(!activePrompt.includes('0b. REPLIES'));
+assert.match(passivePrompt, /0c\. STANDS ALONE:.*Never use the retrieved context to guess/);
+assert(!activePrompt.includes('0c. STANDS ALONE'));
 assert.strictEqual(route('hello').passive_gate_policy_version, 'passive-llm-post-v2');
 
 const outOfScope = geminiResult({ should_post: false, intent: 'request', decision_reason: 'out_of_scope: referral', final_answer: '' });
