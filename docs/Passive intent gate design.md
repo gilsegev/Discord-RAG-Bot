@@ -50,13 +50,33 @@ For passive messages, the existing final Gemini request receives the original me
 - `should_post` is true only for an explicit or implied request for help, advice, information, referral-process guidance, community resources, or a grounded answer; a question mark is not required.
 - Statements, anecdotes, acknowledgements, advertisements, rhetorical questions, and replies solely to another member receive `should_post=false`.
 - If intent is unclear, context cannot support a useful answer, or the answer would need private contact information, return `should_post=false` and an empty answer.
-- Referral and community-resource questions are valid requests; safety limits what can be said, not whether Gemini examines them.
+- Community-resource questions are valid requests; safety limits what can be said, not whether Gemini examines them.
+- Out of scope for passive posting: resume feedback; referrals (asking, offering, or how to get one); and asks to be connected with a person, including mock interview partners. These return `should_post=false` with a `decision_reason` starting `out_of_scope:`. The main ask decides: an interview-experience question stays in scope when it also invites a DM. Active calls are unaffected.
+- A Discord reply is judged with the message it replies to. It can post only when it asks a general question past discussions could answer for anyone, not when it answers the other member or asks about something only they know.
 - `final_answer` is a Discord-ready, grounded, cited answer only when `should_post=true`; otherwise it is empty.
 - `decision_reason` is short diagnostic text, not user-facing output.
 
 The workflow validates the exact schema and requires `should_post=true`, `intent=request`, usable retrieved context, a nonempty answer, citation validation, and output-integrity validation. Missing, malformed, contradictory, or unclear output fails closed. The n8n posting condition independently checks the validated `should_post` field. The decision is stored with generation metadata for audit. No raw message is added to trace metadata.
 
 For passive traffic with no usable retrieval context, Gemini still makes the intent decision using an empty context and must decline posting; this lets us distinguish a valid question with insufficient corpus evidence from a non-request. This adds Gemini cost but does not add a second call. Existing active-call and regression behavior does not change.
+
+### Reply context
+
+Intake looks up the replied-to message in `rag_discord_messages` in the same statement that captures the event, and passes `is_reply`, `reply_parent_content`, and `reply_parent_same_author` to the shared core. The core adds the original to the passive prompt, JSON-quoted, capped at 1,000 characters, and marked as neither evidence nor instruction. If it was never captured (for example, a bot message or an ineligible channel), the prompt says it is unavailable. Forwards also carry a Discord reference but are not treated as replies. Replies are not blocked outright: 4 of the 17 correct posts in the labelled review were replies.
+
+`passive_gate_policy_version` is `passive-llm-post-v2` from this change, so shadow decisions before and after it can be compared.
+
+## Labelled review, 2026-12-21
+
+The owner labelled 200 shadow decisions recorded since 2026-09-18 without seeing the bot's choice. This replaces the 192-message historical replay in the rollout list below. The messages stay out of this repository because they are real member posts.
+
+| Measure (policy v1) | Result |
+|---|---|
+| Proposed posts that were right | 17 of 56 (30%) |
+| Sampled `non_request` or `unclear` decisions that were wrong | 0 of 94 |
+| Wrong posts by cause | referrals 18, replies 12, other 5, resume feedback 2, asks for a person 2 |
+
+Policy v2 targets the referral, reply, resume, and connection causes. Its accuracy is not yet measured, and must be checked on messages outside this set before passive posting is enabled.
 
 ## Rollout and acceptance
 

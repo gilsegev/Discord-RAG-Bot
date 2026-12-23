@@ -8,22 +8,22 @@
 
 ## Phase 0 — Stabilize (first week)
 
-- [ ] **Get Git in sync with what's live.** Delete the ~20 stale `codex/` and `agent/` branches (belong to merged/closed PRs).
-- [ ] **Merge `codex/reranker-idle-sleep`** (no PR yet). It's the reranker auto-sleep cost-saver — already decided to keep. Open a PR, confirm the cost-report notes, merge.
-- [ ] **Decide the 2 failing tests in `ingestion/test_reply_roots.py`** (`thread_id` expected empty; #50/#63 overlap). My call: is the code right or the tests? Then fix whichever is wrong.
-- [ ] **Confirm the Nov 27 03:00 UTC nightly run ran** — `SELECT started_at, decision, decision_reasons, pending_message_count FROM rag_incremental_run_reports ORDER BY started_at DESC LIMIT 5;` — want a Nov 27 row, `decision = dispatched`.
-- [ ] **Investigate why n8n execution 55075 errored on Nov 3** (the stuck run that blocked ingestion 23 days) — so it can't silently recur.
+- [x] **Get Git in sync with what's live.** Deleted 23 stale `codex/`/`agent/` branches (all merged/closed PRs).
+- [x] **Merge `codex/reranker-idle-sleep`** — done via PR #79 (resolved its runner conflict by taking main's runner; idle-sleep + wake-retry landed).
+- [x] **Decide the 2 failing tests in `ingestion/test_reply_roots.py`** — decided: **tests stale, code right.** #63 made `thread_id` metadata-only after #50 wrote the tests assuming it's always empty. Assertions updated in PR #83 (tests only; full ingestion suite 75/75 OK).
+- [x] **Confirm the nightly runs are running** — checked 2026-12-10: healthy Nov 27–Dec 4 (baseline 43/1/4 every night), then **stuck again Dec 5→10**. Dec 5 run `scheduled-phase9c5-66680-66681` died at *Require Accepted Baseline* (42/2/4: RQ-001 `reranker_failed`, likely reranker cold start) and was left in `created`, so every later night was blocked as `overlapping_incremental_run`. Cleared 2026-12-10 with `rag_fail_incremental_run(...)` (guarded: only fails a `created` run while serving). **Re-check the Dec 11 03:00 UTC run.** All 10 operator alerts since Nov 25 were `queued`, never delivered.
+- [ ] **Investigate why n8n execution 55075 errored on Nov 3** — likely the same pattern as Dec 5 (baseline gate throws → run left `created` → all later nights blocked). Confirm with the Nov 2–4 `rag_regression_runs` counts. **Fix so it can't recur:** warm the reranker before the baseline + mark the run failed when the gate throws (scheduled-run workflow); then loosen exact 43/1/4 to "no worse than accepted".
 - [ ] **Commit `deploy/phase0/discord-mcp/`** (9 files, `node_modules` ignored, no secrets) + add the read-only DB-user SQL (`discord_mcp_ro`) to `deploy/phase0/sql/`. Runs on Railway but isn't in Git.
 
 ## Phase 0b — Close out the PR/issue backlog 
 
-- [ ] **#40** PII/safety refusal contract (docs) — merge or close
-- [ ] **#77** Referral design — merge as a design doc or park (deferred feature)
-- [ ] **#29** Regression calibration (conflicts, July) — close
-- [ ] **#48** Contributor permissions (draft, conflicts) — close
-- [ ] **#75, #17** — fixed by #76/#50, close
-- [ ] **#27** RQ-010 expected answer — review (my call)
-- [ ] **#61** Temporal caveats — **fix before beta**
+- [x] **#40** PII/safety refusal contract — **merged** (now the baseline for the Phase 1 generation-failure split).
+- [x] **#77** Referral design — **merged** (design docs now in `docs/`). Deferred-referral *build* still wants a tracking issue so it isn't forgotten.
+- [x] **#29** Regression calibration — **closed** (stale; relabels backwards after #31).
+- [x] **#48** Contributor permissions — **closed** (permissions model already implemented).
+- [x] **#75, #17** — **closing** (fixed by #76/#50).
+- [x] **#27** RQ-010 — **resolved**: fresh run (2026-11-30) confirmed known corpus gap; marked provisional in PR #81 (kept `answer`, not `refuse`). Merge #81 → post comment → close #27.
+- [ ] **#61** Temporal caveats — **fix before beta** (scoped; the real pre-beta eval build).
 
 ## Phase 1 — Production hardening (the "I'll know when it breaks" gate)
 
