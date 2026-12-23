@@ -27,7 +27,9 @@
 
 ## Phase 1 — Production hardening (the "I'll know when it breaks" gate)
 
-- [ ] **Split generation-failure from no-context** (highest value). A Gemini/API failure must post a *different* user message than a real no-context refusal, and set its own `refusal_reason`. → extends my PR #40 taxonomy with a `generation_failure` class (alongside CONTEXT / SAFETY). This is what makes the next item possible.
+> The first three items are covered by the Gemini failure-handling work: `docs/Gemini failure handling design.md` (approved in PR #90, PR #92). Live in production since Dec 23, 2026, and all five failure drills passed. Still open: surfacing the credit balance, and the DRI confirming the alert channel. Retrying transient failures is approved and comes next.
+
+- [x] **Split generation-failure from no-context** (highest value). A Gemini/API failure must post a *different* user message than a real no-context refusal, and set its own `refusal_reason`. → extends my PR #40 taxonomy with a `generation_failure` class (alongside CONTEXT / SAFETY). This is what makes the next item possible.
 - [ ] **Alert on Gemini failures** + surface the credit balance. 
 - [ ] **Get alerts routed to me** — `INCREMENTAL_ALERT_WEBHOOK_URL` (nightly ingestion) + the new Gemini alert → a channel I actively watch.
 - [ ] **Strip the bot mention token** (`<@…>`) from the search query before embedding — noise on every active call.
@@ -52,6 +54,8 @@ The non-question filter exists but runs shadow-only (never posts). Gemini decide
 ## Deferred (post-launch)
 
 - [ ] **Referrals** — build from PR #77's deterministic lookup-table design. Test: a known opted-in user is found; an unknown user returns nothing unrelated.
+- [ ] **Retry transient Gemini failures** (429 rate limit, 5xx, timeouts) — **approved, next after the Phase 1 failure handling.** Not a beta gate. Today a failed Gemini call is final on the first attempt. The design needs to weigh the extra latency on user answers (a retry can add ~10 s to a 15–35 s answer), quota spent during rate limits, and the execution lease. Split out of the Phase 1 Gemini failure-handling design (`docs/Gemini failure handling design.md`).
+- [ ] **Aggregate repeated alerts** (all alert types, not Gemini-only) — when the same alert fires several times within a short window (5–10 min), post one `#bot-ops` line with a count and first-seen time instead of one line each. Today every alert is its own message: nightly-ingestion alerts are already one per attempt, and Gemini failures will be one per failed call, so an outage posts a line per failed question (the worst stretch so far, Nov 5–26, averaged about 8 a day). Likely shape: group by alert code within a time window in the shared alert outbox (`rag_incremental_operator_alerts` + the operator-alerts workflow) and increment a count while the row is queued. Design it for every alert source at once.
 
 ---
 
