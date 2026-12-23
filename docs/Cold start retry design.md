@@ -1,6 +1,6 @@
 # Cold start retries for the reranker and embedder: design
 
-**Status:** Proposed · **Owner:** Gil · **Approver:** CtrlAltDeliver (DRI) · **Fixes:** #93 · **Priority:** before beta
+**Status:** Approved Dec 23, with two changes from review · **Owner:** Gil · **Approver:** CtrlAltDeliver (DRI) · **Fixes:** #93 · **Priority:** before beta
 
 ## Summary
 
@@ -32,12 +32,14 @@ Prepare request -> Call service -> Got a usable reply? -- yes --> continue as to
                        ^                   |
                        |                   no
                        |                   |
-                       +--- Wait 3 s <-- under 45 s? -- no --> continue as today (recorded as failed)
+                       +--- Wait 3 s <-- under 45 s,  -- no --> continue as today (recorded as failed)
+                           and no second timeout?
 ```
 
 | Rule | Value | Why |
 |---|---|---|
-| Try again when | No connection, connection dropped, timeout, or HTTP 502, 503 or 504 | These are what a sleeping or restarting service can return |
+| Try again when | No connection, connection dropped, or HTTP 502, 503 or 504 | These are what a sleeping or restarting service can return |
+| Try again only once when | A try hits the 30-second timeout | The service may be busy rather than down, and more tries would add load |
 | Don't try again when | Any other reply, including 400 and 500 | Waiting won't fix it |
 | Wait between tries | 3 seconds | The answer arrives soon after the service is back |
 | Stop starting new tries after | 45 seconds from the first try | Covers the 27-second restart with room to spare |
@@ -55,7 +57,7 @@ Prepare request -> Call service -> Got a usable reply? -- yes --> continue as to
 |---|---|---|
 | Service is up | Normal answer | No change |
 | Service is waking or restarting | May get "not enough context" | Normal answer, 10–30 seconds later |
-| Service stays down | "Not enough context", no alert | The same, after about 45 seconds, until #95 adds the honest message and the alert |
+| Service stays down | "Not enough context", no alert | The same, after about 45 seconds, until #95 adds the honest message and the alert (also wanted before beta) |
 
 ## Not included
 
@@ -78,6 +80,10 @@ End to end in production, with real services:
 - **Check 3 proves the fix.** The old settings already got through a normal reranker wake-up in October. For the reranker, the gap must outlast the roughly 10 seconds that today's retries cover.
 - **The embedder does not sleep yet.** Restarting it by hand creates the same gap. Its real sleep test belongs to #94.
 
+### When to test
+
+Any time of day works, since traffic is low, except around the nightly run at 03:00 UTC (9 PM US Central in winter). Keep live tests out of 02:00–05:00 UTC, and check that no nightly run is active before restarting anything.
+
 ### Tell the team first
 
 Post in `#bot-ops` before check 2 starts and again when testing ends:
@@ -97,6 +103,6 @@ If testing stops early or something breaks, say so in the channel straight away.
 - **Whether Railway ever returns a 502 or 503 here.** We have only seen refused connections. The loop handles both.
 - **Whether a restart can take longer than 45 seconds.** The longest seen is about 27. The recorded waiting time will show if the limit needs to change.
 
-## Decision needed
+## Decision
 
-Approve building this for both calls, with a 45-second limit?
+Approved by CtrlAltDeliver on Dec 23: build it for both calls, with the 45-second limit. Review added the single retry after a timeout, and keeping tests away from the nightly run.
