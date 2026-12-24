@@ -84,7 +84,13 @@ Policy v2 targets the referral, reply, resume, and connection causes. It was rep
 | 588 messages it had not seen, before the job-openings rule | 26 of 28 (93%) |
 | The 200 labelled messages, 3 passes | 35 of 40 (88%) |
 
-The rules were tuned on the 200 labelled messages, so the first row is the fairer estimate, but it covers only 28 posts. The stands-alone rule is still inconsistent on borderline follow-ups. Before passive posting is enabled, v2 must be checked on new messages against an agreed bar.
+The rules were tuned on the 200 labelled messages, so the first row is the fairer estimate, but it covers only 28 posts. The stands-alone rule is still inconsistent on borderline follow-ups.
+**Go-live bar (set 2026-12-23).** Passive posting stays off until both are met on new, labelled messages that were not used for tuning:
+
+1. The bot responds to under 5% of the messages it should ignore. Out-of-scope requests, such as referrals and resume feedback, count as messages it should ignore.
+2. At least 80% of the answers it would post are right.
+
+Both are needed: most messages are easy to ignore, so the first can pass while most posts are still wrong.
 
 ## Rollout and acceptance
 
