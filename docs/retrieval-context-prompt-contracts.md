@@ -308,6 +308,14 @@ The bot has **three refusal classes**: CONTEXT, SAFETY and GENERATION FAILURE. E
 I don't have enough TPM Unite specific context to answer this confidently, try rephrasing or ask the community directly.
 ```
 
+When the member asked the bot to open a document, link or pinned post, the CONTEXT refusal uses this string instead, with the same `refusal_reason` values. Exact single-line string:
+
+```
+I can't open documents, links or pinned posts. I can only search past TPM Unite discussions, so try asking about the topic itself.
+```
+
+`Prepare Embedding Request` detects the request and leaves it out of the search when something else was asked too. `Return RAG Core Result` then applies the wording: an answer starts with "I can't open documents, links or pinned posts, but here's what members have shared:", and a CONTEXT refusal is replaced by the string above. SAFETY and GENERATION FAILURE messages are never changed, and neither are passive calls. Gemini still uses the standard CONTEXT string.
+
 **SAFETY refusal** — the request itself asks for personal, contact, or identity-linked information. Exact single-line string:
 
 ```
@@ -390,9 +398,12 @@ string. Passive generation uses the same Gemini call but requires exactly
 `should_post` (boolean), `intent` (`request`, `non_request`, or `unclear`),
 `decision_reason` (string), and `final_answer` (string). Gemini decides whether
 an unsolicited answer is appropriate before drafting it; statements and
-unclear intent return `should_post=false` and an empty answer. Referral and
-community-resource questions are eligible for a grounded answer, but personal
-contact details remain protected. A passive answer can post only when the
+unclear intent return `should_post=false` and an empty answer. Resume feedback,
+referrals, asks to be connected with a person, and job openings are out of scope
+for passive posting. Replies to another member never reach Gemini (`reply_to_member`). A reply
+to the member's own message is judged with that message, which is context for the
+decision and never evidence for the answer. See
+`docs/Passive intent gate design.md`. A passive answer can post only when the
 validated decision is `should_post=true` with `intent=request`, context is
 usable, and the existing citation and output-integrity guards pass. Passive
 posting is currently disabled during shadow verification.

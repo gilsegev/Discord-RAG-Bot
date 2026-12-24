@@ -9,9 +9,11 @@ const REFUSAL = "I don't have enough TPM Unite specific context to answer this c
 
 // Evaluate only the systemPrompt array, so the test reads the text Gemini would get.
 const source = code.match(/const systemPrompt = \[[\s\S]*?\]\.join\('\\n'\);/)[0];
+// The passive rules are defined outside the array and have their own tests.
+const PASSIVE_RULES = ['0. PASSIVE POST DECISION: (stub)'];
 const rule2 = trigger_source => {
   const prompt = vm.runInNewContext(`(function(){${source} return systemPrompt;})()`, {
-    state: { trigger_source }, refusalText: REFUSAL, temporalCaveat: { kind: null },
+    state: { trigger_source }, refusalText: REFUSAL, temporalCaveat: { kind: null }, PASSIVE_RULES,
   });
   assert.strictEqual(prompt.split('\n2. CONTEXT REFUSAL:').length, 2, 'exactly one Rule 2');
   return prompt.slice(prompt.indexOf('2. CONTEXT REFUSAL:'), prompt.indexOf('\n3. CITATION:'));
