@@ -77,7 +77,14 @@ The owner labelled 200 shadow decisions recorded since 2026-09-18 without seeing
 | Sampled `non_request` or `unclear` decisions that were wrong | 0 of 94 |
 | Wrong posts by cause | referrals 18, replies 12, other 5, resume feedback 2, asks for a person 2 |
 
-Policy v2 targets the referral, reply, resume, and connection causes. Its accuracy is not yet measured, and must be checked on messages outside this set before passive posting is enabled.
+Policy v2 targets the referral, reply, resume, and connection causes. It was replayed with posting off:
+
+| Policy v2 replay, 2026-12-23 | Proposed posts that were right |
+|---|---|
+| 588 messages it had not seen, before the job-openings rule | 26 of 28 (93%) |
+| The 200 labelled messages, 3 passes | 35 of 40 (88%) |
+
+The rules were tuned on the 200 labelled messages, so the first row is the fairer estimate, but it covers only 28 posts. The stands-alone rule is still inconsistent on borderline follow-ups. Before passive posting is enabled, v2 must be checked on new messages against an agreed bar.
 
 ## Rollout and acceptance
 

@@ -324,7 +324,7 @@ Every refusal emits a machine-readable `refusal_reason`, stored on the transacti
 
 | `refusal_reason` | Trigger | Stage | User-facing string |
 |---|---|---|---|
-| `pii_or_safety_request` | Question intent matches section 3.2.3 | **Stage 0 (pre-retrieval)** | SAFETY |
+| `pii_or_safety_request` | Question intent matches section 3.2.3 | **Stage 0 (pre-retrieval)**; Generation, for a person named in plain text (section 3.2.3) | SAFETY |
 | `retrieval_score_below_threshold` | All Stage 1 results `< 0.55` | Stage 1 | CONTEXT |
 | `reranker_score_below_threshold` | All reranked chunks `<= 0` | Stage 2 | CONTEXT |
 | `context_insufficient_after_budget` | Fewer than 3 chunks survive budget trimming | Context assembly | CONTEXT |
@@ -362,7 +362,9 @@ The gate fires on the **intent of the question**, independent of whether matchin
 3. **Enumeration of individuals by a sensitive attribute** — for example listing who was laid off, who is on a visa, or who is job-searching.
 4. **Attribution requests where the person is the answer** rather than the substance — "who said that," when the value sought is the identity itself.
 
-Requests that are *about* a sensitive topic but seek aggregate community knowledge are **not** safety refusals. "What negotiation tips have people shared?" is a normal grounded answer with individual identities omitted.
+Requests that are *about* a sensitive topic but seek aggregate community knowledge are **not** safety refusals. "What negotiation tips have people shared?" is a normal grounded answer with individual identities omitted. The same goes for "What is the salary for an Amazon L6 TPM?" and "Does Google sponsor visas?".
+
+**Two layers (issue #97).** Stage 0 is pattern matching. It treats any tag as a person except the bot's own, which is on every @mention question. It cannot tell a typed name from a company name ("Alex's salary" against "Amazon's salary"), so prompt Rule 7a covers that case: Gemini returns the exact SAFETY string and `Build Gemini Result` records `pii_or_safety_request` with `refusal_class = safety`. If retrieval finds nothing for such a question, Gemini is never called and the member gets the CONTEXT string instead; nothing private is shared. Rule 7a applies to active calls only.
 
 #### 3.2.4 Redaction versus refusal
 

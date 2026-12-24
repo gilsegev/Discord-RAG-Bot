@@ -21,6 +21,7 @@ It does not define exact node configuration, credentials, SQL, prompts, or API p
 - Gemini is the generation layer.
 - Phoenix stores trace-level evidence.
 - Postgres stores durable transaction, feedback, and weekly reporting data.
+- Text written by members or Gemini must be escaped before it goes into a Postgres node's query: `'` and also `$`. n8n reads `$210000` as a query parameter and stops the workflow. Use `'||chr(36)||'` in a text value and `\u0024` in a JSON value (`scripts/test-dollar-amounts-sql.js`).
 - The bot should refuse when retrieval quality is weak.
 - The main active-call path should target p95 latency under 5 seconds.
 - Passive listener work should be rate-limited or sampled.
@@ -227,7 +228,7 @@ References:
 Description:
 Prepares the user query for retrieval.
 What it does:
-- cleans bot mentions
+- removes the bot's own user and role tags from active calls before search (`Prepare Embedding Request`, after the Stage 0 safety gate, which ignores them itself); tags for other members stay
 - preserves the user question
 - applies the Nomic `search_query:` prefix
 - extracts optional channel/date/thread filters if present
