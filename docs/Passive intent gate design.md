@@ -50,13 +50,47 @@ For passive messages, the existing final Gemini request receives the original me
 - `should_post` is true only for an explicit or implied request for help, advice, information, referral-process guidance, community resources, or a grounded answer; a question mark is not required.
 - Statements, anecdotes, acknowledgements, advertisements, rhetorical questions, and replies solely to another member receive `should_post=false`.
 - If intent is unclear, context cannot support a useful answer, or the answer would need private contact information, return `should_post=false` and an empty answer.
-- Referral and community-resource questions are valid requests; safety limits what can be said, not whether Gemini examines them.
+- Community-resource questions are valid requests; safety limits what can be said, not whether Gemini examines them.
+- Out of scope for passive posting: resume feedback; referrals (asking, offering, or how to get one); asks to be connected with a person, including mock interview partners; and job openings (who is hiring, open roles), because past postings go stale. Questions about hiring freezes, processes, or job-search advice stay in scope. These return `should_post=false` with a `decision_reason` starting `out_of_scope:`. The main ask decides: an interview-experience question stays in scope when it also invites a DM. Active calls are unaffected.
+- **The bot never steps into an exchange between members.** Intake ignores every passive reply to another member before retrieval or Gemini, with reason `reply_to_member`. A reply whose original message was never captured counts as a reply to someone else. Only a member replying to their own message continues, and it is judged together with that message. Members can still mention the bot in a reply.
+- **The message must make sense on its own.** Members often continue a conversation without using Discord's reply feature. If a message leaves unnamed what it asks about, it returns `should_post=false`, and retrieved context may not be used to guess the subject.
 - `final_answer` is a Discord-ready, grounded, cited answer only when `should_post=true`; otherwise it is empty.
 - `decision_reason` is short diagnostic text, not user-facing output.
 
 The workflow validates the exact schema and requires `should_post=true`, `intent=request`, usable retrieved context, a nonempty answer, citation validation, and output-integrity validation. Missing, malformed, contradictory, or unclear output fails closed. The n8n posting condition independently checks the validated `should_post` field. The decision is stored with generation metadata for audit. No raw message is added to trace metadata.
 
 For passive traffic with no usable retrieval context, Gemini still makes the intent decision using an empty context and must decline posting; this lets us distinguish a valid question with insufficient corpus evidence from a non-request. This adds Gemini cost but does not add a second call. Existing active-call and regression behavior does not change.
+
+### Reply context
+
+Intake looks up the replied-to message in `rag_discord_messages` in the same statement that captures the event, and passes `is_reply`, `reply_parent_content`, and `reply_parent_same_author` to the shared core. The core adds the original to the passive prompt, JSON-quoted, capped at 1,000 characters, and marked as neither evidence nor instruction. If it was never captured (for example, a bot message or an ineligible channel), the prompt says it is unavailable. Forwards also carry a Discord reference but are not treated as replies. With the `reply_to_member` rule, only replies to the member's own message reach this prompt. In the labelled review that rule would have removed 12 of 39 wrong posts and 4 of 17 right ones. People who talk back and forth without using Discord's reply feature are not covered by it and depend on Gemini's decision.
+
+`passive_gate_policy_version` is `passive-llm-post-v2` from this change, so shadow decisions before and after it can be compared.
+
+## Labelled review, 2026-12-21
+
+The owner labelled 200 shadow decisions recorded since 2026-09-18 without seeing the bot's choice. This replaces the 192-message historical replay in the rollout list below. The messages stay out of this repository because they are real member posts.
+
+| Measure (policy v1) | Result |
+|---|---|
+| Proposed posts that were right | 17 of 56 (30%) |
+| Sampled `non_request` or `unclear` decisions that were wrong | 0 of 94 |
+| Wrong posts by cause | referrals 18, replies 12, other 5, resume feedback 2, asks for a person 2 |
+
+Policy v2 targets the referral, reply, resume, and connection causes. It was replayed with posting off:
+
+| Policy v2 replay, 2026-12-23 | Proposed posts that were right |
+|---|---|
+| 588 messages it had not seen, before the job-openings rule | 26 of 28 (93%) |
+| The 200 labelled messages, 3 passes | 35 of 40 (88%) |
+
+The rules were tuned on the 200 labelled messages, so the first row is the fairer estimate, but it covers only 28 posts. The stands-alone rule is still inconsistent on borderline follow-ups.
+**Go-live bar (set 2026-12-23).** Passive posting stays off until both are met on new, labelled messages that were not used for tuning:
+
+1. The bot responds to under 5% of the messages it should ignore. Out-of-scope requests, such as referrals and resume feedback, count as messages it should ignore.
+2. At least 80% of the answers it would post are right.
+
+Both are needed: most messages are easy to ignore, so the first can pass while most posts are still wrong.
 
 ## Rollout and acceptance
 
