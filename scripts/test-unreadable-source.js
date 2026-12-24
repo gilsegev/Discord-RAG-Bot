@@ -27,6 +27,7 @@ check('what questions are being asked in Amazon loops? can you look at the pinne
 check('can you read the pinned doc and tell me how Meta loops work?', true, 'tell me how Meta loops work?');
 check('How do L6 loops work at Amazon? Please check this link https://example.com/a?b=c', true, 'How do L6 loops work at Amazon?');
 check('open the spreadsheet, then tell me about Google team matching', true, 'tell me about Google team matching');
+check('what is asked at Stripe and can you check the pinned doc?', true, 'what is asked at Stripe?');
 
 // Nothing else was asked: the question is kept whole.
 for (const text of [
@@ -46,6 +47,12 @@ for (const text of [
   'can you check what Amazon asks in system design?',
   'what is the salary for amazon L6 TPM?',
   'do interviewers look at the resume and LinkedIn?',
+  // After "and", only a clear request to the bot counts ("and can you check...").
+  'Do interviewers sit and read the document during the Amazon writing round?',
+  'In the Amazon writing round, do they go in and read the document before asking questions?',
+  'Should I wait for the recruiter and review the documents before my loop?',
+  'How do bar raisers meet and review the files after a loop?',
+  'Should I click on and open the link the recruiter sent?',
   "what is a typical L7 offer at Meta? I didn't see any in the pinned post",
   'any recent L7 pay data for AWS? (Couldn’t find any in the spreadsheet)',
 ]) check(text, false, text);
