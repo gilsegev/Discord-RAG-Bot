@@ -1,5 +1,7 @@
 const fs = require('fs');
 
+// The collection the bot answers members from. Change it when a new collection is promoted.
+const servingCollection = 'rag_candidate_20260913t065539z';
 const path = 'workflows/n8n/rag-regression-batch-runner-phase-8.json';
 const workflow = JSON.parse(fs.readFileSync(path, 'utf8'));
 const node = name => workflow.nodes.find(item => item.name === name);
@@ -13,9 +15,9 @@ if (requiredWebhookSecret) {
   if (provided !== requiredWebhookSecret) throw new Error('Unauthorized webhook request');
 }
 const body = ($json && $json.body) || $json || {};
-const collection = String(body.qdrant_collection || 'tpm_unite_history').trim();
+const collection = String(body.qdrant_collection || '${servingCollection}').trim();
 const runId = String(body.regression_run_id || 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r=Math.floor(Math.random()*16); return (c==='x'?r:(r&3)|8).toString(16); })).trim();
-const serving = collection === 'tpm_unite_history';
+const serving = collection === '${servingCollection}';
 const required = ['candidate_authorization_id','candidate_id','target_corpus_version_id','target_manifest_digest','target_capture_cutoff_sequence'];
 if (!serving) {
   const missing = required.filter(key => body[key] === undefined || body[key] === null || String(body[key]).trim() === '');
