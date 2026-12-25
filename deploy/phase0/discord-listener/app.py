@@ -2,6 +2,8 @@ import asyncio
 import hashlib
 import logging
 import os
+import re
+import time
 from collections import OrderedDict
 from datetime import datetime, timezone
 from typing import Any
@@ -52,6 +54,8 @@ N8N_WEBHOOK_SHARED_SECRET = os.getenv("N8N_WEBHOOK_SHARED_SECRET", "").strip()
 N8N_REQUEST_TIMEOUT_SECONDS = float(os.getenv("N8N_REQUEST_TIMEOUT_SECONDS", "600"))
 DELIVERY_QUEUE_SIZE = int(os.getenv("DISCORD_DELIVERY_QUEUE_SIZE", "100"))
 SEEN_MESSAGE_CACHE_SIZE = int(os.getenv("DISCORD_SEEN_MESSAGE_CACHE_SIZE", "1000"))
+# The same member asking the same question again within this time gets one answer.
+REPEAT_QUESTION_SECONDS = 60.0
 READY_FILE = "/tmp/discord-listener-ready"
 
 
@@ -74,6 +78,11 @@ class DiscordListener(discord.Client):
         self.seen_message_ids: OrderedDict[int, None] = OrderedDict()
         self.http_session: aiohttp.ClientSession | None = None
         self.delivery_worker: asyncio.Task[None] | None = None
+        # When each recent tagged question was asked, and which ones are still being answered.
+        self.asked_at: dict[tuple[str, ...], float] = {}
+        self.open_questions: dict[str, tuple[tuple[str, ...], int]] = {}
+        # One typing indicator per channel, shown while it has open questions.
+        self.typing_tasks: dict[int, asyncio.Task[None]] = {}
 
     async def setup_hook(self) -> None:
         timeout = aiohttp.ClientTimeout(total=N8N_REQUEST_TIMEOUT_SECONDS)
@@ -86,6 +95,9 @@ class DiscordListener(discord.Client):
         if self.delivery_worker:
             self.delivery_worker.cancel()
             await asyncio.gather(self.delivery_worker, return_exceptions=True)
+        for task in self.typing_tasks.values():
+            task.cancel()
+        await asyncio.gather(*self.typing_tasks.values(), return_exceptions=True)
         if self.http_session:
             await self.http_session.close()
         try:
@@ -193,9 +205,10 @@ class DiscordListener(discord.Client):
             )
             self._enqueue(event)
 
-    def _enqueue(self, event: dict[str, Any]) -> None:
+    def _enqueue(self, event: dict[str, Any]) -> bool:
         try:
             self.delivery_queue.put_nowait(event)
+            return True
         except asyncio.QueueFull:
             logger.error(
                 "Dropping Discord %s event message_id=%s channel_id=%s because delivery queue is full",
@@ -203,6 +216,57 @@ class DiscordListener(discord.Client):
                 event.get("discord_response_message_id") or event.get("discord_message_id"),
                 event.get("channel_id"),
             )
+            return False
+
+    @staticmethod
+    def _question_key(event: dict[str, Any], bot_user_id: int) -> tuple[str, ...]:
+        """Identify a question by who asked it, where, what it replies to, and its words."""
+        text = re.sub(rf"<@!?{bot_user_id}>|<@&\d+>", " ", event["user_query"])
+        words = " ".join(text.casefold().split()).strip(" ?!.,")
+        return (
+            event["author_id_hash"],
+            event["channel_id"],
+            event["parent_message_id"] or "",
+            words,
+        )
+
+    def _is_repeat(self, key: tuple[str, ...]) -> bool:
+        now = time.monotonic()
+        still_open = {open_key for open_key, _ in self.open_questions.values()}
+        self.asked_at = {
+            asked_key: asked
+            for asked_key, asked in self.asked_at.items()
+            if asked_key in still_open or now - asked < REPEAT_QUESTION_SECONDS
+        }
+        return key in self.asked_at
+
+    def _open_question(self, event: dict[str, Any], key: tuple[str, ...], channel: Any) -> None:
+        self.asked_at[key] = time.monotonic()
+        self.open_questions[event["discord_message_id"]] = (key, channel.id)
+        if channel.id not in self.typing_tasks:
+            self.typing_tasks[channel.id] = asyncio.create_task(self._show_typing(channel))
+
+    def _close_question(self, event: dict[str, Any], answered: bool) -> None:
+        question = self.open_questions.pop(event.get("discord_message_id", ""), None)
+        if question is None:
+            return
+        key, channel_id = question
+        if not answered:
+            # The member was told it failed or was refused, so asking again must work.
+            self.asked_at.pop(key, None)
+        if all(open_channel != channel_id for _, open_channel in self.open_questions.values()):
+            task = self.typing_tasks.pop(channel_id, None)
+            if task:
+                task.cancel()
+
+    @staticmethod
+    async def _show_typing(channel: Any) -> None:
+        try:
+            async with channel.typing():  # Renews itself until cancelled.
+                await asyncio.Event().wait()
+        except Exception as error:
+            # Only a hint for the member: it must never affect the answer.
+            logger.warning("Could not show typing channel_id=%s: %s", channel.id, error)
 
     def _mark_and_check_duplicate(self, message_id: int) -> bool:
         duplicate = message_id in self.seen_message_ids
@@ -300,13 +364,36 @@ class DiscordListener(discord.Client):
         )
 
         duplicate = self._mark_and_check_duplicate(message.id)
-        self._enqueue(self._message_event(message, duplicate))
+        event = self._message_event(message, duplicate)
+        answerable = event["is_direct_mention"] and not (
+            duplicate
+            or event["author_is_bot"]
+            or event["is_webhook"]
+            or event["is_system_event"]
+        )
+        if not answerable:
+            self._enqueue(event)
+            return
+
+        key = self._question_key(event, self.user.id)
+        if self._is_repeat(key):
+            # Intake still saves the message to the history, but does not answer it.
+            event["is_duplicate"] = True
+            logger.info(
+                "Repeated question will not be answered again message_id=%s channel_id=%s",
+                message.id,
+                message.channel.id,
+            )
+            self._enqueue(event)
+        elif self._enqueue(event):
+            self._open_question(event, key, message.channel)
 
     async def _delivery_loop(self) -> None:
         while True:
             event = await self.delivery_queue.get()
+            answered = False
             try:
-                await self._deliver(event)
+                answered = await self._deliver(event)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -317,9 +404,11 @@ class DiscordListener(discord.Client):
                     event.get("channel_id"),
                 )
             finally:
+                self._close_question(event, answered)
                 self.delivery_queue.task_done()
 
-    async def _deliver(self, event: dict[str, Any]) -> None:
+    async def _deliver(self, event: dict[str, Any]) -> bool:
+        """Send one event to n8n. True when it led to an answer posted in Discord."""
         if self.http_session is None:
             raise RuntimeError("HTTP session is not initialized")
         delivery_kind = event.get("delivery_kind", "message")
@@ -337,9 +426,13 @@ class DiscordListener(discord.Client):
                     f"n8n intake returned HTTP {response.status}: {response_body[:300]}"
                 )
             route_type = "unknown"
+            answered = False
             try:
                 result = await response.json(content_type=None)
                 route_type = result.get("route_type", result.get("final_status", "unknown"))
+                answered = result.get("status") == "answered" and bool(
+                    result.get("discord_response_message_id")
+                )
             except (ValueError, TypeError):
                 pass
             logger.info(
@@ -349,6 +442,7 @@ class DiscordListener(discord.Client):
                 event.get("channel_id"),
                 route_type,
             )
+            return answered
 
 
 if __name__ == "__main__":
