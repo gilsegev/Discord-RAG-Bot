@@ -226,6 +226,11 @@ request still fails closed. Cold scoring added about 11 seconds in the two
 verified real-query runs. See
 `docs/regression-reports/reranker-idle-sleep-benchmark.md` for the test evidence.
 
+The reranker and embedder handle one request at a time and limit how many can
+wait: 6 for the reranker and 20 for the embedder, or `MODEL_MAX_WAITING` if set.
+When the line is full they reply 503 at once, which n8n retries. Requests whose
+caller has given up are skipped.
+
 To check sleep without waking the service, inspect the Railway deployment's
 `SLEEPING` status and read-only metrics. Do not probe `/health` while waiting.
 Railway's raw memory chart can carry forward its last nonzero value during
