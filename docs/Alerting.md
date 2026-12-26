@@ -93,6 +93,11 @@ Malformed answers are recorded in `rag_transactions` and will be counted in a da
 
 Design: `Gemini failure handling design.md`. What to do with an alert: `Phase 9C.5 operator runbook.md`.
 
+## Keep-Alive Failure Alerts
+When a model service's keep-alive signal fails, its next reply to n8n says so, and the core workflow queues one `info` alert, `keep_alive_failed`. Today only the reranker sends this signal; the embedder can report the same way later. It's a minor inconvenience: answers aren't affected, but the service may go to sleep while in use.
+
+There is one alert per failed signal, with no grouping. The service sends at most one signal a minute. A failure is not reported if the service sleeps or restarts before its next reply.
+
 ## Refusal And Quality Alerts
 Refusal failures are high priority because the previous bot failed by answering beyond retrieved context.
 Critical cases:

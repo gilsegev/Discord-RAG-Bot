@@ -180,8 +180,10 @@ assert.deepStrictEqual(
 );
 assert.deepStrictEqual(
   destinations(core, 'Release Execution Lease'),
-  ['Return Released RAG Core Result'],
+  ['Prepare Keep-Alive Alert'],
 );
+assert.deepEqual(destinations(core, 'Prepare Keep-Alive Alert'), ['Keep-Alive Failed?']);
+assert.deepEqual(destinations(core, 'Queue Keep-Alive Alert'), ['Return Released RAG Core Result']);
 
 const acquireSql = node(core, 'Acquire Execution Lease').parameters.query;
 const heartbeatSql = node(core, 'Heartbeat Execution Lease').parameters.query;
