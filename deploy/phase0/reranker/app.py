@@ -3,6 +3,7 @@ import os
 import threading
 import time
 import urllib.request
+from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Dict, List
 
 os.environ.setdefault("OMP_NUM_THREADS", "1")
@@ -32,14 +33,22 @@ model: CrossEncoder | None = None
 model_semaphore = threading.BoundedSemaphore(MODEL_MAX_CONCURRENCY)
 _keep_awake_in_flight = threading.Lock()
 _keep_awake_last_sent: float | None = None
+_keep_awake_failure: Dict[str, str] | None = None
 
 
 def _send_keep_awake() -> None:
+    global _keep_awake_failure
     try:
         with urllib.request.urlopen(KEEP_AWAKE_URL, timeout=KEEP_AWAKE_TIMEOUT_SECONDS) as reply:
             reply.read(1)
-    except Exception:
-        pass  # Best effort: a failed signal must never affect reranking.
+    except Exception as error:
+        # Best effort: a failed signal must never affect reranking. The next reply mentions
+        # it once, so n8n can queue an alert.
+        _keep_awake_failure = {
+            "service": "reranker",
+            "error": f"{type(error).__name__}: {error}"[:200],
+            "failed_at": datetime.now(timezone.utc).isoformat(),
+        }
     finally:
         _keep_awake_in_flight.release()
 
@@ -119,6 +128,7 @@ def health() -> Dict[str, str]:
 
 @app.post("/rerank", dependencies=[Depends(wait_for_turn)])
 def rerank(request: RerankRequest, background_tasks: BackgroundTasks) -> Dict[str, Any]:
+    global _keep_awake_failure
     if model is None:
         return {
             "model": MODEL_NAME,
@@ -147,8 +157,12 @@ def rerank(request: RerankRequest, background_tasks: BackgroundTasks) -> Dict[st
 
     background_tasks.add_task(signal_keep_awake)
     results.sort(key=lambda item: item["reranker_score"], reverse=True)
-    return {
+    reply = {
         "model": MODEL_NAME,
         "latency_ms": int((time.time() - started) * 1000),
         "results": results,
     }
+    failure, _keep_awake_failure = _keep_awake_failure, None
+    if failure:
+        reply["keep_alive_failure"] = failure
+    return reply
