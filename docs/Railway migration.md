@@ -226,6 +226,13 @@ request still fails closed. Cold scoring added about 11 seconds in the two
 verified real-query runs. See
 `docs/regression-reports/reranker-idle-sleep-benchmark.md` for the test evidence.
 
+Railway sleeps a service that shows no outgoing traffic, and the reranker's
+replies to n8n do not appear to count, so it can be put to sleep while busy.
+Set `KEEP_AWAKE_URL` on the reranker to a public health address we own, such as
+`https://<n8n public domain>/healthz`. After a reply is sent, the service calls
+it in the background, at most once a minute. The calls stop when requests stop,
+so idle sleep still works. Leave the variable unset to turn this off.
+
 To check sleep without waking the service, inspect the Railway deployment's
 `SLEEPING` status and read-only metrics. Do not probe `/health` while waiting.
 Railway's raw memory chart can carry forward its last nonzero value during
