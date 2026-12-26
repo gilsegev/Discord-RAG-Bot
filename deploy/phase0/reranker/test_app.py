@@ -54,6 +54,7 @@ class KeepAwakeTest(unittest.TestCase):
         self.assertTrue(reranker._keep_awake_in_flight.acquire(timeout=5))
         reranker._keep_awake_in_flight.release()
         reranker._keep_awake_last_sent = None
+        reranker._keep_awake_failure = None
         self.connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         self.addCleanup(self.connection.close)
         url = mock.patch.object(reranker, "KEEP_AWAKE_URL", "http://keep-awake.test/")
@@ -66,6 +67,7 @@ class KeepAwakeTest(unittest.TestCase):
         body = json.loads(response.read())
         self.assertEqual(response.status, 200)
         self.assertEqual([item["id"] for item in body["results"]], ["b", "a"])
+        return body
 
     def test_hanging_target_never_delays_replies_on_the_same_connection(self):
         entered, release = threading.Event(), threading.Event()
@@ -112,7 +114,7 @@ class KeepAwakeTest(unittest.TestCase):
                 if not sent:
                     sent = True
                     return {"type": "http.request", "body": BODY.encode(), "more_body": False}
-                return {"type": "http.disconnect"}
+                await asyncio.Event().wait()  # The caller stays connected.
 
             async def send(message):
                 pass
@@ -170,6 +172,25 @@ class KeepAwakeTest(unittest.TestCase):
                 reranker._keep_awake_in_flight.release()
                 self.assertEqual(urlopen.call_count, expected)
                 reranker._keep_awake_last_sent -= reranker.KEEP_AWAKE_INTERVAL_SECONDS
+
+    def test_failed_signal_is_reported_once_in_the_next_reply(self):
+        with mock.patch.object(reranker.urllib.request, "urlopen", side_effect=OSError("unreachable")):
+            self.assertNotIn("keep_alive_failure", self.rerank())
+            deadline = time.time() + 2
+            while reranker._keep_awake_failure is None and time.time() < deadline:
+                time.sleep(0.01)
+            failure = self.rerank()["keep_alive_failure"]
+            self.assertEqual(failure["service"], "reranker")
+            self.assertEqual(failure["error"], "OSError: unreachable")
+            self.assertTrue(failure["failed_at"])
+            self.assertNotIn("keep_alive_failure", self.rerank())
+
+    def test_successful_signal_reports_nothing(self):
+        with mock.patch.object(reranker.urllib.request, "urlopen", return_value=mock.MagicMock()):
+            self.rerank()
+            self.assertTrue(reranker._keep_awake_in_flight.acquire(timeout=2))
+            reranker._keep_awake_in_flight.release()
+            self.assertNotIn("keep_alive_failure", self.rerank())
 
     def test_disabled_when_url_is_unset(self):
         with mock.patch.object(reranker, "KEEP_AWAKE_URL", ""), \
