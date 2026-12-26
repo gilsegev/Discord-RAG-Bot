@@ -56,6 +56,17 @@ Docker initialization scripts do not rerun against an existing Postgres volume,
 so deploying the workflow before this migration would make intake fail at its
 first database action.
 
+## Repeated Questions And Typing Indicator
+
+When a member tags the bot, the listener shows the typing indicator in that
+channel until every open question there is finished.
+
+If the same member asks the same question again in the same channel, the repeat
+is not answered while the first is in progress or within 60 seconds of it. It is
+sent to intake with `is_duplicate = true`, so it is still captured. After a
+failure or a refusal, asking again works immediately. Questions are still
+answered one at a time.
+
 ## Discord Application Configuration
 
 Create a dedicated Discord application and bot in the Discord Developer Portal.
