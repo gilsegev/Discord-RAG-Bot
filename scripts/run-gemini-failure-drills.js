@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Live Gemini failure drills (docs/Gemini failure handling design.md, section 8).
-// Sends REAL requests to the production intake webhook: D1-D4 post in the given
-// Discord channel and every drill queues a real #bot-ops alert.
+// Live failure drills. D1-D5 fail Gemini (docs/Gemini failure handling design.md, section 8).
+// S1-S3 fail the embedder, Qdrant and the reranker (docs/Phase 9C.5 operator runbook.md).
+// Sends REAL requests to the production intake webhook: every drill except D5 posts in the
+// given Discord channel, and every drill queues a real #bot-ops alert.
 //
 // Run it through Railway so the secrets come from the n8n service:
 //   railway run --service n8n node scripts/run-gemini-failure-drills.js \
@@ -26,6 +27,14 @@ const DRILLS = {
   D3: { title: 'mangled request', expect: { gemini_generation_failed: [400] } },
   D4: { title: 'unreachable', expect: { gemini_unavailable: [0] }, noResponse: true },
   D5: { title: 'passive failure', expect: { gemini_model_not_found: [404] }, passive: true },
+  // The services themselves keep running: only this one request is sent to a dead address.
+  S1: { title: 'embedder unreachable', service: 'embedder', expect: { query_embedding_failed: [0] } },
+  S2: { title: 'Qdrant unreachable', service: 'qdrant', expect: { qdrant_query_failed: [0] } },
+  S3: { title: 'reranker unreachable', service: 'reranker', expect: { reranker_failed: [0] } },
+};
+const DRILL_GROUPS = {
+  all: Object.keys(DRILLS).filter((name) => !DRILLS[name].service),
+  services: Object.keys(DRILLS).filter((name) => DRILLS[name].service),
 };
 
 // These mean Gemini was called and replied normally, so the fault was not applied.
@@ -33,7 +42,7 @@ const GEMINI_REPLIED_REASONS = ['gemini_context_insufficient', 'gemini_uncited_a
 
 const USAGE = `Usage:
   railway run --service n8n node scripts/run-gemini-failure-drills.js \\
-    --drill <D1|D2|D3|D4|D5|all> --channel-id <test channel id> [--channel-name <name>] --confirm-production
+    --drill <D1|D2|D3|D4|D5|all|S1|S2|S3|services> --channel-id <test channel id> [--channel-name <name>] --confirm-production
 
 Environment (never arguments):
   N8N_WEBHOOK_SHARED_SECRET   required
@@ -71,7 +80,7 @@ function readConfig() {
   const args = parseArgs(process.argv.slice(2));
   const drill = String(args.drill || '');
   if (!drill) refuse('--drill is required.');
-  if (drill !== 'all' && !Object.hasOwn(DRILLS, drill)) refuse('--drill must be D1, D2, D3, D4, D5 or all.');
+  if (!Object.hasOwn(DRILL_GROUPS, drill) && !Object.hasOwn(DRILLS, drill)) refuse('--drill must be D1 to D5, all (D1-D5), S1 to S3, or services (S1-S3).');
   if (!/^\d{17,20}$/.test(args.channelId || '')) refuse('--channel-id must be a Discord channel id (17-20 digits).');
   if (!args.confirmed) refuse('--confirm-production is required: this calls production and posts in Discord.');
 
@@ -90,7 +99,7 @@ function readConfig() {
   }
 
   return {
-    drills: drill === 'all' ? Object.keys(DRILLS) : [drill],
+    drills: DRILL_GROUPS[drill] || [drill],
     channelId: args.channelId,
     channelName: args.channelName || 'gemini-drill-test',
     webhookUrl: new URL(WEBHOOK_PATH, base).toString(),
@@ -154,13 +163,16 @@ function lookupSql(where) {
        t.generation_metadata->>'gemini_status_code' AS gemini_status,
        t.generation_metadata->>'gemini_error_code' AS gemini_code,
        t.generation_metadata->>'gemini_error_message' AS gemini_message,
+       t.generation_metadata->>'service' AS service,
+       t.generation_metadata->>'service_error_message' AS service_message,
        t.generation_metadata->>'core_execution_id' AS n8n_core_execution,
        (t.generation_metadata::text || COALESCE(a.alert_payload::text, '')) ~ 'AIza|invalid-drill-key' AS key_leaked,
        a.alert_id, a.severity, a.alert_code, a.delivery_status, a.delivery_attempts,
        a.delivered_at, a.last_error
 FROM rag_transactions t
 LEFT JOIN rag_incremental_operator_alerts a
-  ON a.dedupe_key = 'gemini:' || t.transaction_id::text
+  ON a.alert_payload->>'transaction_id' = t.transaction_id::text
+ AND a.alert_code <> 'keep_alive_failed'
 WHERE ${where}
 ORDER BY t.created_at;`;
 }
@@ -211,26 +223,35 @@ async function runDrill(drill, config, previousMessageId) {
   const show = (value) => redact(JSON.stringify(value ?? null), config);
 
   if (row.status === 'answered' || (!reason && GEMINI_REPLIED_REASONS.includes(refusal))) {
-    return end('FAIL', `the fault was not applied: Gemini replied normally (status ${show(row.status)}). Is the new workflow version live?`, true);
+    return end('FAIL', `the fault was not applied: ${spec.service ? 'every service' : 'Gemini'} replied normally (status ${show(row.status)}). Is the new workflow version live?`, true);
   }
-  if (!reason.startsWith('gemini_') || reason === 'gemini_not_executed') {
+  if (spec.service && !reason) {
+    return end('INCONCLUSIVE', `the question was refused before the ${spec.service} mattered (refusal ${show(refusal)}), or the new workflow version is not live.`);
+  }
+  if (!spec.service && (!reason.startsWith('gemini_') || reason === 'gemini_not_executed')) {
     return end('INCONCLUSIVE', `Gemini was never called (status ${show(row.status)}, refusal ${show(refusal)}, failure ${show(reason)}), so this proves nothing.`);
   }
 
   check('status is failed', row.status === 'failed', show(row.status));
   check('failure_reason is expected', Object.hasOwn(spec.expect, reason), show(reason));
   check('refusal_reason matches failure_reason', refusal === reason, show(refusal));
-  check('Gemini status code fits the reason', (spec.expect[reason] || []).includes(metadata.gemini_status_code), show(metadata.gemini_status_code));
   check('metadata names this drill', metadata.fault_injection === drill, show(metadata.fault_injection));
-  check('metadata has the error message', Boolean(metadata.gemini_error_message), show(metadata.gemini_error_message));
-  if (spec.noResponse) {
-    const ms = Number(metadata.latency_ms || 0);
-    skip('failure was a timeout', `Gemini step took ${ms} ms. About 5000 means the timeout fired; much less means the network refused the connection.`);
+  if (spec.service) {
+    check('metadata names the service', metadata.service === spec.service, show(metadata.service));
+    check('service status code fits the reason', (spec.expect[reason] || []).includes(metadata.service_status_code), show(metadata.service_status_code));
+    check('metadata has the error message', Boolean(metadata.service_error_message), show(metadata.service_error_message));
   } else {
-    check('metadata has the error code', Boolean(metadata.gemini_error_code), show(metadata.gemini_error_code));
-    check('metadata has the raw response', Boolean(metadata.gemini_raw_response));
+    check('Gemini status code fits the reason', (spec.expect[reason] || []).includes(metadata.gemini_status_code), show(metadata.gemini_status_code));
+    check('metadata has the error message', Boolean(metadata.gemini_error_message), show(metadata.gemini_error_message));
+    if (spec.noResponse) {
+      const ms = Number(metadata.latency_ms || 0);
+      skip('failure was a timeout', `Gemini step took ${ms} ms. About 5000 means the timeout fired; much less means the network refused the connection.`);
+    } else {
+      check('metadata has the error code', Boolean(metadata.gemini_error_code), show(metadata.gemini_error_code));
+      check('metadata has the raw response', Boolean(metadata.gemini_raw_response));
+    }
+    check('metadata severity is critical', metadata.gemini_failure_severity === 'critical', show(metadata.gemini_failure_severity));
   }
-  check('metadata severity is critical', metadata.gemini_failure_severity === 'critical', show(metadata.gemini_failure_severity));
   check('metadata refusal_class is generation_failure', metadata.refusal_class === 'generation_failure', show(metadata.refusal_class));
   check('metadata has the n8n execution id', Boolean(metadata.core_execution_id), show(metadata.core_execution_id));
   check('no API key or drill key in the response', !/AIza|invalid-drill-key/.test(raw));
@@ -313,10 +334,10 @@ async function main() {
 
   console.log('\nThis script does NOT verify:');
   console.log('  - the alert row or its delivery (use the SQL above)');
-  console.log('  - the #bot-ops message itself: check that it arrived, starts with [DRILL Dx], and its ids open the right records');
-  console.log('  - the Phoenix Gemini span: check that it carries the reason and code');
+  console.log('  - the #bot-ops message itself: check that it arrived, starts with the drill name, and its ids open the right records');
+  console.log('  - the Phoenix Gemini span (D1-D5): check that it carries the reason and code');
   console.log('  - 402, 429 and 5xx responses, which no drill produces');
-  console.log('\nD6 (recovery) is done by a person: mention the bot in the Discord test channel with a normal question,');
+  console.log('\nThe last check (D6, recovery) is done by a person: mention the bot in the Discord test channel with a normal question,');
   console.log(`for example "${QUESTION}"`);
   console.log('Expect a normal answer with citations. This also covers the real Discord listener path.');
 

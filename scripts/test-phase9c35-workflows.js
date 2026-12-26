@@ -199,12 +199,17 @@ assert.match(geminiHeartbeatSql, /\brag_heartbeat_execution_lease\s*\(/);
 assert.match(releaseSql, /\brag_release_execution_lease\s*\(/);
 
 const resultTerminals = [
-  ['Context Found?', 1],
+  ['Service Failed?', 1],
+  ['Queue Service Failure Alert', 0],
   ['Gemini Allowed?', 1],
   ['Gemini Failure Alert Needed?', 1],
   ['Queue Gemini Failure Alert', 0],
   ['Safety Gate Passed?', 1],
 ];
+// Without context, a failed service is told apart from a real refusal first (issue #95).
+assert.deepEqual(destinations(core, 'Context Found?', 1), ['Check Service Failure']);
+assert.deepEqual(destinations(core, 'Check Service Failure'), ['Service Failed?']);
+assert.deepEqual(destinations(core, 'Service Failed?', 0), ['Queue Service Failure Alert']);
 for (const [source, branch] of resultTerminals) {
   assert.deepStrictEqual(
     destinations(core, source, branch),

@@ -145,8 +145,33 @@ positionX = 8920; // Keep alert layout independent from earlier workflow node ad
 const keepAliveAlertFormatter = String.raw`function formatKeepAliveAlert(a) {
   const p = a.alert_payload || {};
   const clean = (value, max) => Array.from(String(value ?? '').replace(/\s+/g, ' ').trim().replace(/@/g, '@\u200b')).slice(0, max).join('');
-  return ['[' + clean(a.severity, 20).toUpperCase() + '] Keep-alive for ' + (clean(p.service, 40) || 'unknown service') + ' has failed. Minor inconvenience, not a showstopper.',
+  return ['[' + clean(a.severity, 20).toUpperCase() + '] Keep-alive for ' + (clean(p.service, 40) || 'unknown service') + ' has failed' + repeatText(a) + '. Minor inconvenience, not a showstopper.',
     clean(p.error, 150) || 'no error text', 'n8n exec ' + (clean(p.core_execution_id, 80) || 'unknown')].join(' · ');
+}
+`;
+// One line per question an embedder, Qdrant or reranker failure stopped; one per service for a regression run.
+const serviceAlertFormatter = String.raw`const SERVICE_ALERTS = {
+  query_embedding_failed: ['Embedder', 'Check the embedder service in Railway'],
+  qdrant_query_failed: ['Qdrant', 'Check the qdrant service in Railway. 404 means the collection name is wrong'],
+  reranker_failed: ['Reranker', 'Check the reranker service in Railway'],
+};
+function formatServiceAlert(a) {
+  const p = a.alert_payload || {};
+  const clean = (value, max) => {
+    const chars = Array.from(String(value ?? '').replace(/\s+/g, ' ').trim().replace(/@/g, '@\u200b'));
+    return chars.length > max ? chars.slice(0, max).join('') + '…' : chars.join('');
+  };
+  const [name, hint] = SERVICE_ALERTS[a.alert_code];
+  const status = Number(p.service_status_code || 0);
+  const code = clean(p.service_error_code, 80);
+  const message = clean(p.service_error_message, 150);
+  const tries = Number(p.service_try_count || 1);
+  const parts = ['[' + clean(a.severity, 20).toUpperCase() + '] ' + name + ' failed' + repeatText(a) + ' — ' + (status || 'no response') + (code ? ' ' + code : '')
+    + (message ? ': "' + message + '"' : '') + (tries > 1 ? ' after ' + tries + ' tries' : ''), hint];
+  if (p.regression_run_id) parts.push('regression run ' + clean(p.regression_run_id, 80) + ', first failure only');
+  parts.push((a.repeat_count > 1 ? 'latest txn ' : 'txn ') + (clean(p.transaction_id, 80) || 'none'), 'n8n exec ' + (clean(p.core_execution_id, 80) || 'unknown'));
+  const drill = clean(p.fault_injection, 20);
+  return ((drill ? '[DRILL ' + drill + '] ' : '') + parts.join(' · ')).slice(0, 1900);
 }
 `;
 // One line per failed Gemini call; the full record is on the transaction. String.raw keeps the regex escapes intact.
@@ -175,11 +200,33 @@ function formatGeminiAlert(a) {
   else detail = (status === 0 ? 'no response' : String(status)) + (code ? ' ' + code : '');
   const message = clean(p.gemini_error_message, 150);
   if (message) detail += ': "' + message + '"';
-  const parts = ['[' + clean(a.severity, 20).toUpperCase() + '] Gemini ' + label + ' — ' + detail];
+  const parts = ['[' + clean(a.severity, 20).toUpperCase() + '] Gemini ' + label + repeatText(a) + ' — ' + detail];
   if (hint) parts.push(hint);
-  parts.push('txn ' + (clean(p.transaction_id, 80) || 'none'), 'n8n exec ' + (clean(p.core_execution_id, 80) || 'unknown'));
+  parts.push((a.repeat_count > 1 ? 'latest txn ' : 'txn ') + (clean(p.transaction_id, 80) || 'none'), 'n8n exec ' + (clean(p.core_execution_id, 80) || 'unknown'));
   const drill = clean(p.fault_injection, 20);
   return ((drill ? '[DRILL ' + drill + '] ' : '') + parts.join(' · ')).slice(0, 1900);
+}
+`;
+// Repeats waiting in the same 5-minute check become one line, with a count and the latest failure's details.
+const alertGrouping = String.raw`// Discord shows <t:...:t> as a time in each reader's own time zone.
+function repeatText(a) {
+  return a.repeat_count > 1 ? ' ×' + a.repeat_count + ' since <t:' + Math.floor(new Date(a.first_created_at).getTime() / 1000) + ':t>' : '';
+}
+function groupKey(a) {
+  const p = a.alert_payload || {};
+  // Each nightly-ingestion alert is about a different run, so those are never combined.
+  const repeats = String(a.alert_code).startsWith('gemini_') || a.alert_code === 'keep_alive_failed' || Object.hasOwn(SERVICE_ALERTS, a.alert_code);
+  if (!repeats) return a.alert_id;
+  // Drills and regression runs stay apart from real failures.
+  return JSON.stringify([a.severity, a.alert_code, p.service || '', p.fault_injection || '', p.regression_run_id || '']);
+}
+function groupAlerts(rows) {
+  const groups = new Map();
+  for (const row of rows) groups.set(groupKey(row), [...(groups.get(groupKey(row)) || []), row]);
+  return [...groups.values()].map(group => {
+    const sorted = [...group].sort((x, y) => new Date(x.created_at) - new Date(y.created_at));
+    return { ...sorted[sorted.length - 1], alert_ids: sorted.map(row => row.alert_id), repeat_count: sorted.length, first_created_at: sorted[0].created_at };
+  });
 }
 `;
 const alerts = { name: 'RAG Incremental Operator Alerts - Phase 9C.5', active: false, nodes: [], connections: {}, settings: { executionOrder: 'v1' }, staticData: null, meta: { templateCredsSetupCompleted: false }, pinData: {} };
@@ -188,17 +235,17 @@ alerts.nodes.push(
   { parameters: {}, id: 'p9c5-alert-manual', name: 'Manual Alert Check', type: 'n8n-nodes-base.manualTrigger', typeVersion: 1, position: [-800,100] },
   pg('Load Queued Incremental Alerts', `SELECT alert_id,attempt_id,severity,alert_code,alert_payload,created_at
 FROM rag_incremental_operator_alerts WHERE delivery_status='queued'
-ORDER BY CASE severity WHEN 'critical' THEN 1 WHEN 'warning' THEN 2 ELSE 3 END,created_at LIMIT 20;`),
-  code('Prepare Alert Delivery', `${geminiAlertFormatter}${keepAliveAlertFormatter}return $input.all().map(item=>{const a=item.json; const configured=Boolean(String($env.INCREMENTAL_ALERT_WEBHOOK_URL||'').trim()); const reasons=a.alert_payload?.reasons||[]; return {json:{...a,configured,alert_url:String($env.INCREMENTAL_ALERT_WEBHOOK_URL||''),content:String(a.alert_code).startsWith('gemini_')?formatGeminiAlert(a):a.alert_code==='keep_alive_failed'?formatKeepAliveAlert(a):'['+String(a.severity).toUpperCase()+'] Incremental ingestion '+a.alert_code+' (attempt '+a.attempt_id+')'+(reasons.length?' — '+reasons.join(', '):'')}};});`),
+ORDER BY CASE severity WHEN 'critical' THEN 1 WHEN 'warning' THEN 2 ELSE 3 END,created_at LIMIT 500;`),
+  code('Prepare Alert Delivery', `${geminiAlertFormatter}${keepAliveAlertFormatter}${serviceAlertFormatter}${alertGrouping}return groupAlerts($input.all().map(item=>item.json)).map(a=>{const configured=Boolean(String($env.INCREMENTAL_ALERT_WEBHOOK_URL||'').trim()); const reasons=a.alert_payload?.reasons||[]; return {json:{...a,configured,alert_url:String($env.INCREMENTAL_ALERT_WEBHOOK_URL||''),content:String(a.alert_code).startsWith('gemini_')?formatGeminiAlert(a):a.alert_code==='keep_alive_failed'?formatKeepAliveAlert(a):Object.hasOwn(SERVICE_ALERTS,a.alert_code)?formatServiceAlert(a):'['+String(a.severity).toUpperCase()+'] Incremental ingestion '+a.alert_code+' (attempt '+a.attempt_id+')'+(reasons.length?' — '+reasons.join(', '):'')}};});`),
   iff('Alert Destination Configured?', '={{ $json.configured }}'),
   { parameters: { method: 'POST', url: '={{ $json.alert_url }}', sendBody: true, specifyBody: 'json', jsonBody: '={{ { content: $json.content } }}', options: { response: { response: { fullResponse: true, neverError: true, responseFormat: 'json' } } } }, id: 'p9c5-send-alert', name: 'Send Operator Alert', type: 'n8n-nodes-base.httpRequest', typeVersion: 4.2, position: pos(-100) },
   pg('Record Alert Delivery', `UPDATE rag_incremental_operator_alerts SET
 delivery_status=CASE WHEN {{ Number($json.statusCode || 0) }} BETWEEN 200 AND 299 THEN 'sent' ELSE 'failed' END,
 delivery_attempts=delivery_attempts+1,delivered_at=CASE WHEN {{ Number($json.statusCode || 0) }} BETWEEN 200 AND 299 THEN now() ELSE delivered_at END,
 last_error=CASE WHEN {{ Number($json.statusCode || 0) }} BETWEEN 200 AND 299 THEN NULL ELSE 'http_status_{{ Number($json.statusCode || 0) }}' END
-WHERE alert_id='{{ $("Prepare Alert Delivery").item.json.alert_id }}'::uuid RETURNING alert_id,delivery_status,delivery_attempts;`),
+WHERE alert_id=ANY(string_to_array('{{ $("Prepare Alert Delivery").item.json.alert_ids.join(",") }}',',')::uuid[]) RETURNING alert_id,delivery_status,delivery_attempts;`),
   // Dec 2026: a missing destination fails the execution visibly instead of holding alerts silently.
-  pg('Flag Missing Alert Destination', "UPDATE rag_incremental_operator_alerts SET last_error='destination_not_configured'\nWHERE alert_id='{{ $json.alert_id }}'::uuid AND delivery_status='queued' RETURNING alert_id,delivery_status,last_error;", 100),
+  pg('Flag Missing Alert Destination', "UPDATE rag_incremental_operator_alerts SET last_error='destination_not_configured'\nWHERE alert_id=ANY(string_to_array('{{ $json.alert_ids.join(\",\") }}',',')::uuid[]) AND delivery_status='queued' RETURNING alert_id,delivery_status,last_error;", 100),
   code('Fail Missing Alert Destination', "throw new Error('INCREMENTAL_ALERT_WEBHOOK_URL is not set: '+$input.all().length+' operator alert(s) are still queued and nobody has been told. Set the variable on the n8n service.');", 100),
 );
 connect(alerts,'Alert Outbox Schedule','Load Queued Incremental Alerts'); connect(alerts,'Manual Alert Check','Load Queued Incremental Alerts'); connect(alerts,'Load Queued Incremental Alerts','Prepare Alert Delivery'); connect(alerts,'Prepare Alert Delivery','Alert Destination Configured?'); connect(alerts,'Alert Destination Configured?','Send Operator Alert',0); connect(alerts,'Alert Destination Configured?','Flag Missing Alert Destination',1); connect(alerts,'Send Operator Alert','Record Alert Delivery'); connect(alerts,'Flag Missing Alert Destination','Fail Missing Alert Destination');

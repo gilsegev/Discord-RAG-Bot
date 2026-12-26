@@ -42,8 +42,8 @@ Qdrant Vector Search
 
 | Case | Gate status | Gate reason | Result |
 |---|---|---|---|
-| Query embedding failed | `refused` | `query_embedding_failed` | Refuse |
-| Qdrant query failed | `refused` | `qdrant_query_failed` | Refuse |
+| Query embedding failed | `failed` | `query_embedding_failed` | Technical-problem message and alert (`Alerting.md`) |
+| Qdrant query failed | `failed` | `qdrant_query_failed` | Technical-problem message and alert (`Alerting.md`) |
 | Qdrant returned no candidates | `refused` | `no_qdrant_results` | Refuse |
 | Fewer than 3 candidates pass `retrieval_score >= 0.55` | `refused` | `fewer_than_min_stage_1_results` | Refuse |
 | At least 3 candidates pass | `passed` | `stage_1_retrieval_passed` | Continue |
@@ -118,7 +118,7 @@ Run at least these tests before moving to Phase 5.
 
 | Test | Setup | Expected Result |
 |---|---|---|
-| Missing collection | Set `qdrant_collection` to a fake collection | Refusal with `qdrant_query_failed` |
+| Missing collection | Set `qdrant_collection` to a fake collection | Failure with `qdrant_query_failed` |
 | No useful match | Use an out-of-domain/nonsense query | Refusal with `no_qdrant_results` or `fewer_than_min_stage_1_results` |
 | Known answer candidate | Use a known indexed question | Stage 1 passes with at least 3 candidates |
 | Current token-budget edge case | Use the Meta partnership interview question | Stage 1 should pass; later context budget may still refuse |

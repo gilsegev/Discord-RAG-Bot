@@ -277,6 +277,7 @@ Allowed starting `failure_reason` values:
 
 - `query_embedding_failed`
 - `qdrant_query_failed`
+- `reranker_failed`
 - `gemini_api_failed`
 - `gemini_model_not_found`
 - `gemini_auth_failed`
