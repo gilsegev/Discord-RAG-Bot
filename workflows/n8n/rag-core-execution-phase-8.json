@@ -659,7 +659,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        4440,
+        5160,
         60
       ]
     },
@@ -918,6 +918,75 @@
         420
       ],
       "webhookId": "issue93-rerank-wait"
+    },
+    {
+      "parameters": {
+        "jsCode": "// A model service whose last keep-alive signal failed says so in its next reply.\n// One queue row per failed signal. This runs after the result is final, so it cannot change it.\nlet failure = null;\ntry {\n  const reply = $items('Check Rerank Reply')[0].json;\n  failure = (reply.body ?? reply).keep_alive_failure || null;\n} catch (e) {} // The reranker was not called.\nif (!failure) return [{ json: { alert_row_b64: '' } }];\n\nconst result = $items('Return RAG Core Result')[0].json;\nconst row = {\n  severity: 'info',\n  alert_code: 'keep_alive_failed',\n  dedupe_key: 'keep_alive:' + failure.service + ':' + failure.failed_at,\n  alert_payload: {\n    service: failure.service,\n    error: failure.error,\n    failed_at: failure.failed_at,\n    transaction_id: result.transaction_id || null,\n    core_execution_id: result.core_execution_id || null,\n  },\n};\nconst asciiJson = JSON.stringify(row)\n  .replace(/\\\\u0000/g, '')\n  .replace(/[\\u0080-\\uffff]/g, char => '\\\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));\nreturn [{ json: { alert_row_b64: btoa(asciiJson) } }];"
+      },
+      "id": "keep-alive-prepare-alert",
+      "name": "Prepare Keep-Alive Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4440,
+        60
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "keep-alive-failed",
+              "leftValue": "={{ Boolean($json.alert_row_b64) }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "keep-alive-failed-if",
+      "name": "Keep-Alive Failed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4680,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO rag_incremental_operator_alerts (attempt_id, severity, alert_code, dedupe_key, alert_payload)\nSELECT NULL::text, alert.doc->>'severity', alert.doc->>'alert_code', alert.doc->>'dedupe_key', alert.doc->'alert_payload'\nFROM (SELECT convert_from(decode('{{ $json.alert_row_b64 }}', 'base64'), 'UTF8')::jsonb AS doc) AS alert\nON CONFLICT (dedupe_key) DO NOTHING\nRETURNING alert_id;"
+      },
+      "id": "keep-alive-queue-alert",
+      "name": "Queue Keep-Alive Alert",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        4920,
+        -100
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "JcwnINxG4CstrGKy",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueRegularOutput"
     }
   ],
   "connections": {
@@ -1309,7 +1378,7 @@
       "main": [
         [
           {
-            "node": "Return Released RAG Core Result",
+            "node": "Prepare Keep-Alive Alert",
             "type": "main",
             "index": 0
           }
@@ -1451,6 +1520,46 @@
         [
           {
             "node": "CrossEncoder Rerank",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Keep-Alive Alert": {
+      "main": [
+        [
+          {
+            "node": "Keep-Alive Failed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep-Alive Failed?": {
+      "main": [
+        [
+          {
+            "node": "Queue Keep-Alive Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Released RAG Core Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Queue Keep-Alive Alert": {
+      "main": [
+        [
+          {
+            "node": "Return Released RAG Core Result",
             "type": "main",
             "index": 0
           }

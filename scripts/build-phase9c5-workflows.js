@@ -142,6 +142,13 @@ fs.writeFileSync('workflows/n8n/rag-incremental-scheduled-controller-phase-9c5.j
 fs.writeFileSync('workflows/n8n/rag-incremental-scheduled-run-phase-9c5.json', JSON.stringify(runner,null,2)+'\n');
 
 positionX = 8920; // Keep alert layout independent from earlier workflow node additions.
+const keepAliveAlertFormatter = String.raw`function formatKeepAliveAlert(a) {
+  const p = a.alert_payload || {};
+  const clean = (value, max) => Array.from(String(value ?? '').replace(/\s+/g, ' ').trim().replace(/@/g, '@\u200b')).slice(0, max).join('');
+  return ['[' + clean(a.severity, 20).toUpperCase() + '] Keep-alive for ' + (clean(p.service, 40) || 'unknown service') + ' has failed. Minor inconvenience, not a showstopper.',
+    clean(p.error, 150) || 'no error text', 'n8n exec ' + (clean(p.core_execution_id, 80) || 'unknown')].join(' · ');
+}
+`;
 // One line per failed Gemini call; the full record is on the transaction. String.raw keeps the regex escapes intact.
 const geminiAlertFormatter = String.raw`const GEMINI_ALERTS = {
   gemini_credits_depleted: ['credits depleted', 'Add credits in AI Studio → Billing'],
@@ -182,7 +189,7 @@ alerts.nodes.push(
   pg('Load Queued Incremental Alerts', `SELECT alert_id,attempt_id,severity,alert_code,alert_payload,created_at
 FROM rag_incremental_operator_alerts WHERE delivery_status='queued'
 ORDER BY CASE severity WHEN 'critical' THEN 1 WHEN 'warning' THEN 2 ELSE 3 END,created_at LIMIT 20;`),
-  code('Prepare Alert Delivery', `${geminiAlertFormatter}return $input.all().map(item=>{const a=item.json; const configured=Boolean(String($env.INCREMENTAL_ALERT_WEBHOOK_URL||'').trim()); const reasons=a.alert_payload?.reasons||[]; return {json:{...a,configured,alert_url:String($env.INCREMENTAL_ALERT_WEBHOOK_URL||''),content:String(a.alert_code).startsWith('gemini_')?formatGeminiAlert(a):'['+String(a.severity).toUpperCase()+'] Incremental ingestion '+a.alert_code+' (attempt '+a.attempt_id+')'+(reasons.length?' — '+reasons.join(', '):'')}};});`),
+  code('Prepare Alert Delivery', `${geminiAlertFormatter}${keepAliveAlertFormatter}return $input.all().map(item=>{const a=item.json; const configured=Boolean(String($env.INCREMENTAL_ALERT_WEBHOOK_URL||'').trim()); const reasons=a.alert_payload?.reasons||[]; return {json:{...a,configured,alert_url:String($env.INCREMENTAL_ALERT_WEBHOOK_URL||''),content:String(a.alert_code).startsWith('gemini_')?formatGeminiAlert(a):a.alert_code==='keep_alive_failed'?formatKeepAliveAlert(a):'['+String(a.severity).toUpperCase()+'] Incremental ingestion '+a.alert_code+' (attempt '+a.attempt_id+')'+(reasons.length?' — '+reasons.join(', '):'')}};});`),
   iff('Alert Destination Configured?', '={{ $json.configured }}'),
   { parameters: { method: 'POST', url: '={{ $json.alert_url }}', sendBody: true, specifyBody: 'json', jsonBody: '={{ { content: $json.content } }}', options: { response: { response: { fullResponse: true, neverError: true, responseFormat: 'json' } } } }, id: 'p9c5-send-alert', name: 'Send Operator Alert', type: 'n8n-nodes-base.httpRequest', typeVersion: 4.2, position: pos(-100) },
   pg('Record Alert Delivery', `UPDATE rag_incremental_operator_alerts SET
