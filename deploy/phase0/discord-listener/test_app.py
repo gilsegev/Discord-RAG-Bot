@@ -1,10 +1,13 @@
+import asyncio
 import importlib
 import os
 import sys
 import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+
+from aiohttp import web
 
 os.environ.setdefault("DISCORD_BOT_TOKEN", "test-token")
 os.environ.setdefault("DISCORD_AUTHOR_HASH_SALT", "phase10-test-salt")
@@ -174,6 +177,178 @@ class MessageCaptureEnvelopeTests(unittest.TestCase):
         event = app.DiscordListener._message_event(
             self.listener(), message, duplicate=False)
         self.assertTrue(event["is_system_event"])
+
+
+class FakeChannel:
+    """A channel that records when the typing indicator starts and stops."""
+
+    def __init__(self, channel_id=456, fails=False):
+        self.id = channel_id
+        self.name = "general"
+        self.fails = fails
+        self.typing_now = False
+        self.typing_starts = 0
+
+    def typing(self):
+        return self
+
+    async def __aenter__(self):
+        self.typing_starts += 1
+        if self.fails:
+            raise RuntimeError("missing permission")
+        self.typing_now = True
+
+    async def __aexit__(self, *args):
+        self.typing_now = False
+
+
+class RepeatedQuestionTests(unittest.IsolatedAsyncioTestCase):
+    """Run the real listener against a stand-in for n8n that holds each reply until released."""
+
+    async def asyncSetUp(self):
+        self.received = []
+        self.release = asyncio.Event()
+        self.reply = {"status": "answered", "discord_response_message_id": "1"}
+        self.reply_code = 200
+
+        async def intake(request):
+            event = await request.json()
+            self.received.append(event)
+            if event["is_duplicate"] or not event["is_direct_mention"]:
+                return web.json_response({"final_status": "ignored"})
+            await self.release.wait()
+            return web.json_response(self.reply, status=self.reply_code)
+
+        server = web.Application()
+        server.router.add_post("/", intake)
+        self.runner = web.AppRunner(server)
+        await self.runner.setup()
+        site = web.TCPSite(self.runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+
+        url = patch.object(app, "N8N_INTAKE_URL", f"http://127.0.0.1:{port}/")
+        user = patch.object(app.DiscordListener, "user", SimpleNamespace(id=999))
+        self.clock = 1000.0
+        clock = patch.object(app, "time", SimpleNamespace(monotonic=lambda: self.clock))
+        for item in (url, user, clock):
+            item.start()
+            self.addCleanup(item.stop)
+        self.listener = app.DiscordListener()
+        await self.listener.setup_hook()
+        self.channel = FakeChannel()
+        self.next_id = 0
+
+    async def asyncTearDown(self):
+        self.release.set()
+        await self.listener.close()
+        await self.runner.cleanup()
+
+    async def ask(self, text="<@999> How do I prepare?", *, author=42, channel=None,
+                  reply_to=None, bot=False, tagged=True):
+        self.next_id += 1
+        await self.listener.on_message(SimpleNamespace(
+            id=self.next_id, guild=SimpleNamespace(id=123), channel=channel or self.channel,
+            author=SimpleNamespace(id=author, name="member", bot=bot),
+            mentions=[SimpleNamespace(id=999)] if tagged else [],
+            reference=SimpleNamespace(message_id=reply_to) if reply_to else None,
+            created_at=datetime(2026, 12, 25, tzinfo=timezone.utc),
+            type=app.discord.MessageType.default, attachments=[], webhook_id=None, content=text))
+
+    async def finish(self):
+        self.release.set()
+        await asyncio.wait_for(self.listener.delivery_queue.join(), 5)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+
+    def answered(self):
+        return [event["discord_message_id"] for event in self.received if not event["is_duplicate"]]
+
+    async def test_same_question_three_times_is_answered_once_and_all_are_saved(self):
+        await self.ask()
+        await self.ask("<@999>   how do i prepare")
+        await self.ask("<@!999> How do I prepare?!")
+        await self.finish()
+        self.assertEqual(self.answered(), ["1"])
+        # Repeats still reach intake, which saves every message to the history.
+        self.assertEqual([event["discord_message_id"] for event in self.received], ["1", "2", "3"])
+        self.assertTrue(all(event["capture_candidate"] for event in self.received))
+
+    async def test_five_different_questions_are_all_answered(self):
+        for number in range(5):
+            await self.ask(f"<@999> question {number}")
+        await self.finish()
+        self.assertEqual(self.answered(), ["1", "2", "3", "4", "5"])
+
+    async def test_other_member_channel_or_replied_to_message_is_not_a_repeat(self):
+        await self.ask("<@999> can you answer this?", reply_to=70)
+        await self.ask("<@999> can you answer this?", reply_to=71)
+        await self.ask("<@999> can you answer this?", reply_to=70, author=43)
+        await self.ask("<@999> can you answer this?", reply_to=70, channel=FakeChannel(457))
+        await self.finish()
+        self.assertEqual(self.answered(), ["1", "2", "3", "4"])
+
+    async def test_repeat_window_ends_after_a_minute(self):
+        await self.ask()
+        await self.finish()
+        self.clock += 59
+        await self.ask()
+        self.clock += 1
+        await self.ask()
+        await self.finish()
+        self.assertEqual(self.answered(), ["1", "3"])
+
+    async def test_question_still_waiting_after_a_minute_is_not_queued_twice(self):
+        await self.ask()
+        self.clock += 90
+        await self.ask()
+        await self.finish()
+        self.assertEqual(self.answered(), ["1"])
+
+    async def test_asking_again_works_after_a_failure_or_refusal(self):
+        for reply, code in (
+            ({"status": "failed", "discord_response_message_id": "1"}, 200),
+            ({"status": "refused", "discord_response_message_id": "1"}, 200),
+            ({"status": "answered", "discord_response_message_id": None}, 200),
+            ({}, 500),
+        ):
+            with self.subTest(reply=reply, code=code):
+                self.received.clear()
+                self.reply, self.reply_code = reply, code
+                await self.ask()
+                await self.finish()
+                await self.ask()
+                await self.finish()
+                self.assertEqual(len(self.answered()), 2)
+
+    async def test_question_dropped_by_a_full_queue_can_be_asked_again(self):
+        with patch.object(self.listener, "delivery_queue", asyncio.Queue(maxsize=1)) as queue:
+            queue.put_nowait({})
+            await self.ask()
+        self.assertEqual(self.listener.asked_at, {})
+        self.assertEqual(self.listener.typing_tasks, {})
+
+    async def test_typing_shows_at_once_and_stops_after_the_last_answer(self):
+        await self.ask("<@999> first")
+        await self.ask("<@999> second")
+        await asyncio.sleep(0)
+        self.assertTrue(self.channel.typing_now)
+        self.assertEqual(self.channel.typing_starts, 1)
+        await self.finish()
+        self.assertFalse(self.channel.typing_now)
+        self.assertEqual(self.listener.typing_tasks, {})
+
+    async def test_no_typing_for_untagged_or_bot_messages(self):
+        await self.ask("just chatting", tagged=False)
+        await self.ask(bot=True)
+        await self.finish()
+        self.assertEqual(self.channel.typing_starts, 0)
+
+    async def test_typing_failure_does_not_affect_the_answer(self):
+        self.channel.fails = True
+        await self.ask()
+        await self.finish()
+        self.assertEqual(self.answered(), ["1"])
 
 
 class WebhookAuthenticationTests(unittest.TestCase):

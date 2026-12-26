@@ -231,6 +231,13 @@ wait: 6 for the reranker and 20 for the embedder, or `MODEL_MAX_WAITING` if set.
 When the line is full they reply 503 at once, which n8n retries. Requests whose
 caller has given up are skipped.
 
+Railway sleeps a service that shows no outgoing traffic, and the reranker's
+replies to n8n do not appear to count, so it can be put to sleep while busy.
+Set `KEEP_AWAKE_URL` on the reranker to a public health address we own, such as
+`https://<n8n public domain>/healthz`. After a reply is sent, the service calls
+it in the background, at most once a minute. The calls stop when requests stop,
+so idle sleep still works. Leave the variable unset to turn this off.
+
 To check sleep without waking the service, inspect the Railway deployment's
 `SLEEPING` status and read-only metrics. Do not probe `/health` while waiting.
 Railway's raw memory chart can carry forward its last nonzero value during

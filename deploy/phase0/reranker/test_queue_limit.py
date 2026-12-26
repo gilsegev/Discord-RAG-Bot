@@ -7,6 +7,7 @@ import time
 import types
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from unittest import mock
 
 scored = []
 gate = threading.Event()  # The fake model waits for this, so tests control when it is busy.
@@ -45,6 +46,10 @@ def body(name):
 class QueueLimitTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # Another test file may have loaded the service first, with its own fake model.
+        fake = mock.patch.object(service, "CrossEncoder", _FakeModel)
+        fake.start()
+        cls.addClassCleanup(fake.stop)
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             cls.port = probe.getsockname()[1]
