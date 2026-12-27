@@ -1,9 +1,10 @@
+import asyncio
 import os
 import threading
 import time
 import urllib.request
 from datetime import datetime, timezone
-from typing import Any, Dict, List
+from typing import Any, AsyncIterator, Dict, List
 
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("MKL_NUM_THREADS", "1")
@@ -23,7 +24,7 @@ os.environ.setdefault("HF_HOME", MODEL_CACHE)
 os.environ.setdefault("SENTENCE_TRANSFORMERS_HOME", MODEL_CACHE)
 os.environ.setdefault("TRANSFORMERS_CACHE", MODEL_CACHE)
 
-from fastapi import BackgroundTasks, FastAPI
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 from sentence_transformers import CrossEncoder
 
@@ -74,6 +75,35 @@ async def signal_keep_awake() -> None:
         _keep_awake_in_flight.release()
 
 
+# How many requests may wait. Each takes about 3 seconds and n8n gives up after 30, so the
+# last one in a full line still finishes in about 21 seconds.
+MODEL_MAX_WAITING = max(0, int(os.getenv("MODEL_MAX_WAITING", "6")))
+_model_turn = asyncio.Semaphore(MODEL_MAX_CONCURRENCY)
+_waiting = 0
+
+
+async def wait_for_turn(request: Request) -> AsyncIterator[None]:
+    """Let requests reach the model in order, and refuse new ones when the line is full.
+
+    n8n retries a 503 every few seconds, so an immediate "busy" is better than a wait that
+    ends in a timeout. A request whose caller has already given up is skipped.
+    """
+    global _waiting
+    if _model_turn.locked() and _waiting >= MODEL_MAX_WAITING:
+        raise HTTPException(status_code=503, detail="busy, try again")
+    _waiting += 1
+    try:
+        await _model_turn.acquire()
+    finally:
+        _waiting -= 1
+    try:
+        if await request.is_disconnected():
+            raise HTTPException(status_code=499, detail="caller has gone")
+        yield
+    finally:
+        _model_turn.release()
+
+
 class Candidate(BaseModel):
     id: str
     text: str
@@ -96,7 +126,7 @@ def health() -> Dict[str, str]:
     return {"status": "ok", "model": MODEL_NAME}
 
 
-@app.post("/rerank")
+@app.post("/rerank", dependencies=[Depends(wait_for_turn)])
 def rerank(request: RerankRequest, background_tasks: BackgroundTasks) -> Dict[str, Any]:
     global _keep_awake_failure
     if model is None:

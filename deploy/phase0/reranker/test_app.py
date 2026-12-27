@@ -114,7 +114,7 @@ class KeepAwakeTest(unittest.TestCase):
                 if not sent:
                     sent = True
                     return {"type": "http.request", "body": BODY.encode(), "more_body": False}
-                return {"type": "http.disconnect"}
+                await asyncio.Event().wait()  # The caller stays connected.
 
             async def send(message):
                 pass
