@@ -198,6 +198,46 @@ secrets. Never pass a secret as an argument.
 The drills do not cover 402, 429 or 5xx responses. The first real one is also
 the first test, so check its transaction and alert carefully.
 
+## Search service failure alerts
+
+The embedder, Qdrant and the reranker alert through the same outbox. The codes are listed in
+`Alerting.md`:
+
+```text
+[CRITICAL] Reranker failed — no response ECONNREFUSED: "…" after 15 tries · <hint> · txn <transaction id> · n8n exec <id>
+```
+
+1. Open the service in Railway and check its status and logs. Restart it if it is stuck.
+2. Mention the bot with a normal question to confirm that it recovered.
+3. For the details, use the query under "Look up a failed call". `details` names the service,
+   the status code, the error message and the number of tries.
+
+Repeats are combined into one line every 5 minutes (`×7 since 2:02 PM`), with the latest
+failure's ids. A regression run sends one per service. To list every failed question:
+
+```sql
+SELECT created_at, alert_code, alert_payload->>'transaction_id' AS transaction_id
+FROM rag_incremental_operator_alerts
+WHERE alert_code = '<alert code>' AND created_at > now() - interval '1 day'
+ORDER BY created_at;
+```
+
+### Run the service drills
+
+S1 (embedder), S2 (Qdrant) and S3 (reranker) each send one request to an address where nothing
+listens. The services themselves are not touched. Each drill posts one message in the test
+channel and sends a real `#bot-ops` alert, so tell the team first. S1 and S3 take about 45
+seconds, because they are retried.
+
+```bash
+railway run --service n8n node scripts/run-gemini-failure-drills.js --drill services --channel-id <test channel id> --confirm-production
+```
+
+Check the results as for the Gemini drills: `PASS` from the script, one `sent` alert per drill
+from the SQL it prints, `[DRILL S1]` to `[DRILL S3]` in `#bot-ops`, then a normal question.
+
+The workflows deploy in the same order as before: alerts, core, intake.
+
 ## Production activation record
 
 Production scheduling was enabled on August 12, 2026 with cron `0 3 * * *` and

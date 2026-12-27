@@ -79,10 +79,10 @@ Refuse before Gemini when:
 
 | Case | Refusal reason |
 |---|---|
-| Reranker service fails | `reranker_failed` |
-| Reranker returns no usable results | `reranker_no_results` |
 | Fewer than 3 candidates have `reranker_score > 0` | `reranker_score_below_threshold` |
 | Context budget leaves fewer than 3 chunks | `context_token_budget_insufficient` |
+
+A reranker that fails, or returns no scores, is a failure (`reranker_failed`), not a refusal. See `Alerting.md`.
 
 If all selected chunks have `0 < reranker_score < 2`, add the weak-signal note before the answer.
 

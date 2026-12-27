@@ -344,6 +344,9 @@ Every refusal emits a machine-readable `refusal_reason`, stored on the transacti
 | `retrieval_score_below_threshold` | All Stage 1 results `< 0.55` | Stage 1 | CONTEXT |
 | `reranker_score_below_threshold` | All reranked chunks `<= 0` | Stage 2 | CONTEXT |
 | `context_insufficient_after_budget` | Fewer than 3 chunks survive budget trimming | Context assembly | CONTEXT |
+| `query_embedding_failed` | The embedder failed | Retrieval | GENERATION FAILURE |
+| `qdrant_query_failed` | Qdrant failed | Retrieval | GENERATION FAILURE |
+| `reranker_failed` | The reranker failed | Stage 2 | GENERATION FAILURE |
 | `gemini_credits_depleted` | HTTP 402 | Generation | GENERATION FAILURE |
 | `gemini_rate_limited` | HTTP 429 | Generation | GENERATION FAILURE |
 | `gemini_auth_failed` | HTTP 401 or 403 | Generation | GENERATION FAILURE |
@@ -352,7 +355,7 @@ Every refusal emits a machine-readable `refusal_reason`, stored on the transacti
 | `gemini_output_integrity_failed` | HTTP 200 with answer text that fails section 3.2a | Generation | GENERATION FAILURE (first sentence only, not alerted) |
 | `gemini_generation_failed` | Any other failure, including HTTP 200 without answer text | Generation | GENERATION FAILURE |
 
-A generation failure is stored with `status = failed`, not `refused`, and the same value in `failure_reason` and `refusal_reason`. See `Gemini failure handling design.md`.
+A generation failure is stored with `status = failed`, not `refused`, and the same value in `failure_reason` and `refusal_reason`. See `Gemini failure handling design.md`. For the three search services, `retrieval_status` is `failed` too, because the search never finished.
 
 **Gate precedence — the safety gate runs first, before retrieval:**
 
@@ -360,6 +363,7 @@ A generation failure is stored with `status = failed`, not `refused`, and the sa
 question
   -> [Stage 0: safety/PII intent gate]  --refuse--> SAFETY string + pii_or_safety_request
   -> retrieval -> rerank -> dedupe -> context assembly
+                                        --fail----> GENERATION FAILURE string + the service's reason
                                         --refuse--> CONTEXT string + specific reason
   -> Gemini generation                  --fail----> GENERATION FAILURE string + gemini_* reason
   -> answer

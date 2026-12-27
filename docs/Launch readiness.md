@@ -55,7 +55,7 @@ The non-question filter exists but runs shadow-only (never posts). Gemini decide
 
 - [ ] **Referrals** — build from PR #77's deterministic lookup-table design. Test: a known opted-in user is found; an unknown user returns nothing unrelated.
 - [ ] **Retry transient Gemini failures** (429 rate limit, 5xx, timeouts) — **approved, next after the Phase 1 failure handling.** Not a beta gate. Today a failed Gemini call is final on the first attempt. The design needs to weigh the extra latency on user answers (a retry can add ~10 s to a 15–35 s answer), quota spent during rate limits, and the execution lease. Split out of the Phase 1 Gemini failure-handling design (`docs/Gemini failure handling design.md`).
-- [ ] **Aggregate repeated alerts** (all alert types, not Gemini-only) — when the same alert fires several times within a short window (5–10 min), post one `#bot-ops` line with a count and first-seen time instead of one line each. Today every alert is its own message: nightly-ingestion alerts are already one per attempt, and Gemini failures will be one per failed call, so an outage posts a line per failed question (the worst stretch so far, Nov 5–26, averaged about 8 a day). Likely shape: group by alert code within a time window in the shared alert outbox (`rag_incremental_operator_alerts` + the operator-alerts workflow) and increment a count while the row is queued. Design it for every alert source at once.
+- [x] **Aggregate repeated alerts** — moved up and built with #95. Repeats of the same failure within a 5-minute check become one `#bot-ops` line with a count and start time. See `Alerting.md`.
 
 ---
 

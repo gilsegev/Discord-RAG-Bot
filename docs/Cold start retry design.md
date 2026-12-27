@@ -57,7 +57,7 @@ Prepare request -> Call service -> Got a usable reply? -- yes --> continue as to
 |---|---|---|
 | Service is up | Normal answer | No change |
 | Service is waking or restarting | May get "not enough context" | Normal answer, 10–30 seconds later |
-| Service stays down | "Not enough context", no alert | The same, after about 45 seconds, until #95 adds the honest message and the alert (also wanted before beta) |
+| Service stays down | "Not enough context", no alert | After about 45 seconds, the technical-problem message and one `#bot-ops` alert (#95) |
 
 ## Not included
 

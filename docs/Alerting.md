@@ -89,14 +89,44 @@ Each failed Gemini call queues one alert in `rag_incremental_operator_alerts`. T
 
 Also not alerted: CONTEXT and SAFETY refusals, and passive messages that Gemini decides not to answer. Those are normal outcomes.
 
-Malformed answers are recorded in `rag_transactions` and will be counted in a daily summary, which is not built yet. Repeated alerts are not grouped, so an outage posts one line per failed call. Alerts from a test drill start with `[DRILL D1]` (or D2 to D5).
+Malformed answers are recorded in `rag_transactions` and will be counted in a daily summary, which is not built yet. Repeated alerts are grouped (see Repeated Alerts). Alerts from a test drill start with `[DRILL D1]` (or D2 to D5).
 
 Design: `Gemini failure handling design.md`. What to do with an alert: `Phase 9C.5 operator runbook.md`.
+
+## Search Service Failure Alerts
+Before Gemini, each question goes through the embedder, Qdrant and the reranker. When one of them fails, the core workflow does what it does for Gemini: the member gets the technical-problem message, the transaction is saved as `failed`, and one alert goes to `#bot-ops`. Passive calls alert too, but post nothing.
+
+| Alert code | Cause | Severity |
+|---|---|---|
+| `query_embedding_failed` | The embedder didn't answer, returned an error, or sent no usable embedding | critical |
+| `qdrant_query_failed` | Qdrant didn't answer within 30 seconds, or returned an error | critical |
+| `reranker_failed` | The reranker didn't answer, returned an error, or sent no scores | critical |
+
+The embedder and reranker are retried for about 45 seconds first (`Cold start retry design.md`), so a service that wakes up in time never alerts. Qdrant is always on and isn't retried.
+
+**Not alerted:** a search that worked but found nothing, or nothing relevant enough. Those are normal refusals.
+
+**Regression runs** raise one alert per service per run, for the first failed question. For questions from Discord there is one alert per failed question, and repeats are grouped.
+
+`Check Service Failure` in the core workflow does this. What to do with an alert, and the S1 to S3 drills: `Phase 9C.5 operator runbook.md`.
+
+## Repeated Alerts
+The alerts workflow checks the queue every 5 minutes and posts one line per type of failure, however many are waiting:
+
+```text
+[CRITICAL] Reranker failed ×7 since 2:02 PM — no response ECONNREFUSED: "…" · <hint> · latest txn <transaction id> · n8n exec <id>
+```
+
+- The details are from the latest failure. Every failure keeps its own row in `rag_incremental_operator_alerts`, and all of them are marked as sent.
+- An outage that lasts longer posts a new line every 5 minutes, for as long as questions keep failing.
+- A single failure looks the same as before, and is not delayed.
+- Grouped: Gemini, search service and keep-alive alerts. Nightly-ingestion alerts are not, because each one is about a different run.
+- Drills and regression runs are never mixed with real failures.
 
 ## Keep-Alive Failure Alerts
 When a model service's keep-alive signal fails, its next reply to n8n says so, and the core workflow queues one `info` alert, `keep_alive_failed`. Today only the reranker sends this signal; the embedder can report the same way later. It's a minor inconvenience: answers aren't affected, but the service may go to sleep while in use.
 
-There is one alert per failed signal, with no grouping. The service sends at most one signal a minute. A failure is not reported if the service sleeps or restarts before its next reply.
+There is one alert per failed signal, and repeats are grouped (see Repeated Alerts). The service sends at most one signal a minute. A failure is not reported if the service sleeps or restarts before its next reply.
 
 ## Refusal And Quality Alerts
 Refusal failures are high priority because the previous bot failed by answering beyond retrieved context.

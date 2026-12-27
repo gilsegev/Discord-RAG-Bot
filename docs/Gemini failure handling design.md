@@ -168,7 +168,7 @@ This reuses the existing outbox. No new webhook, no migration:
 
 **Malformed answers are not alerted.** `gemini_output_integrity_failed` is the only warning. It is recorded on the transaction, and the user gets the first sentence only. It will appear in the daily summary (§7) when that is built.
 
-**One alert per failed call.** Counting repeated alerts instead of posting each one is an alert-system improvement for every alert type, not just Gemini. It's deferred in `docs/Launch readiness.md`. Without it, an outage posts one line per failed question. The worst production stretch so far (180 failures, Nov 5–26) averaged about 8 a day, so the volume is manageable for now.
+**One queued alert per failed call.** Since #95, repeats waiting in the same 5-minute check are posted as one line with a count (`Alerting.md`). Before that, an outage posted one line per failed question. The worst production stretch so far (180 failures, Nov 5–26) averaged about 8 a day, so the volume is manageable for now.
 
 Alerts arrive up to about 5 minutes after the failure, because of the polling interval.
 
